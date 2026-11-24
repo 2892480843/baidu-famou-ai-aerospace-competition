@@ -54,7 +54,9 @@ class Result:
     eng: list = field(default_factory=list)      # 记录模式: 各采样点输出所用的发动机状态
     aux: object = None                           # 记录模式: 积分器逐步算出的辅助量
     final: tuple = None                          # 终端状态 [x, y, z, vx, vy, vz, m]
-    met: dict = field(default_factory=dict)      # 过程约束峰值与质量闭合误差
+    met: dict = field(default_factory=dict)      # 全程过程约束峰值与质量闭合误差
+    segs: list = field(default_factory=list)    # 每个节点区间 (相邻断点之间) 各自的过程量峰值
+    tabs: dict = field(default_factory=dict)     # 已解析的各通道节点表 (phi/psi/thr1/thr2 -> Piecewise 或 None)
     re: float = 0.0
     burnout_mass: float = 0.0                    # 终端扣除质量 kg
 
@@ -66,7 +68,7 @@ class Result:
         hx, hy, hz = y * vz - z * vy, z * vx - x * vz, x * vy - y * vx
         dot = x * vx + y * vy + z * vz
         c = hz / math.sqrt(hx * hx + hy * hy + hz * hz)
-        return (rn - self.re, vn, math.degrees(math.asin(dot / (rn * vn))),
+        return (rn - self.re, vn, math.degrees(math.asin(max(-1.0, min(1.0, dot / (rn * vn))))),
                 math.degrees(math.acos(max(-1.0, min(1.0, c)))))
 
     def payload(self):
@@ -104,11 +106,12 @@ class Simulator:
               R.s1_mass + R.s2_mass + R.fairing_mass + mpl)
         m_meco = R.s1_dry + R.s2_mass + R.fairing_mass + mpl
         res = Result(mpl=mpl, az=az, re=re, burnout_mass=R.s2_burnout_mass)
-        met = dict(qmax=0.0, alp_tr=0.0, alp_max=0.0, nx1=0.0, nx2=0.0, nymax=0.0, nzmax=0.0, alp_rate=0.0,
-                   eta_min=1.0, eta_max=0.0, mass_err=0.0,
-                   t_qmax=0.0, t_alp_tr=0.0, t_alp_max=0.0, t_nx1=0.0, t_nx2=0.0, t_nymax=0.0, t_alp_rate=0.0)
         rec_on = record is not None
+        # 过程量按 "节点区间" (相邻断点之间的一段) 分开统计峰值: 每个区间内峰值单峰, 作为独立的约束分量
+        # 时函数是光滑的; 全程取最大值会把在不同时刻达到限值的几个峰混在一起, 梯度不再可信.
+        segs, cur = [], [None]
         prev = [None, 0.0]                           # 上一个被接受的步末端的攻角与时刻
+        eta_rng = [1.0, 0.0]                         # 工作段用到的节流比范围
         tabs = {"phi": None, "psi": None, "thr1": None, "thr2": None}
         flags = {"fair": True}
         rows = []                                   # 记录模式的采样行: [t, 状态, 发动机, aux]
@@ -239,32 +242,47 @@ class Simulator:
         def rec(t, y, eng, aux=None):
             rows.append([t, y, eng, aux if aux is not None else rhs(t, y, eng, True)[1]])
 
-        def track(t, aux, eng):
-            """过程约束峰值 (在每个被接受的步末端统计)."""
+        def new_seg(t0, eng):
+            cur[0] = dict(t0=t0, t1=t0, eng=eng, q=0.0, alp=0.0, alp_tr=0.0, tr=False, nx=0.0, ny=0.0, nz=0.0,
+                          rate=0.0, t_q=0.0, t_alp=0.0, t_alp_tr=0.0, t_nx=0.0, t_ny=0.0, t_rate=0.0)
+            segs.append(cur[0])
+
+        def track(t, aux):
+            """当前节点区间内的过程量峰值 (在每个被接受的步末端统计)."""
+            s = cur[0]
+            s["t1"] = t
             q, ma, alp = aux[A_Q], aux[A_MA], aux[A_ALP]
-            if q > met["qmax"]:
-                met["qmax"], met["t_qmax"] = q, t
-            if alp > met["alp_max"]:
-                met["alp_max"], met["t_alp_max"] = alp, t
-            if 0.8 <= ma <= 1.4 and alp > met["alp_tr"]:
-                met["alp_tr"], met["t_alp_tr"] = alp, t
-            if eng == 1 and aux[A_NX] > met["nx1"]:
-                met["nx1"], met["t_nx1"] = aux[A_NX], t
-            if eng == 2 and aux[A_NX] > met["nx2"]:
-                met["nx2"], met["t_nx2"] = aux[A_NX], t
-            if abs(aux[A_NY]) > met["nymax"]:
-                met["nymax"], met["t_nymax"] = abs(aux[A_NY]), t
-            if abs(aux[A_NZ]) > met["nzmax"]:
-                met["nzmax"] = abs(aux[A_NZ])
-            if eng:
-                met["eta_min"] = min(met["eta_min"], aux[A_ETA])
-                met["eta_max"] = max(met["eta_max"], aux[A_ETA])
+            if q > s["q"]:
+                s["q"], s["t_q"] = q, t
+            if alp > s["alp"]:
+                s["alp"], s["t_alp"] = alp, t
+            if 0.8 <= ma <= 1.4:                                  # 跨声速窗口内的攻角
+                s["tr"] = True
+                if alp > s["alp_tr"]:
+                    s["alp_tr"], s["t_alp_tr"] = alp, t
+            if aux[A_NX] > s["nx"]:
+                s["nx"], s["t_nx"] = aux[A_NX], t
+            if abs(aux[A_NY]) > s["ny"]:
+                s["ny"], s["t_ny"] = abs(aux[A_NY]), t
+            if abs(aux[A_NZ]) > s["nz"]:
+                s["nz"] = abs(aux[A_NZ])
             a0, t0 = prev
             if a0 is not None and t0 > 0.0 and t > t0:            # 起飞瞬间攻角无定义, 首步不计变化率
                 rate = abs(alp - a0) / (t - t0)
-                if rate > met["alp_rate"]:
-                    met["alp_rate"], met["t_alp_rate"] = rate, t
+                if rate > s["rate"]:
+                    s["rate"], s["t_rate"] = rate, t
             prev[0], prev[1] = alp, t
+            if s["eng"]:
+                eta_rng[0] = min(eta_rng[0], aux[A_ETA])
+                eta_rng[1] = max(eta_rng[1], aux[A_ETA])
+
+        def peak(key, sel):
+            """全程峰值及其时刻: 在满足 sel 的区间里取最大."""
+            cand = [s for s in segs if sel(s)]
+            if not cand:
+                return 0.0, 0.0
+            s = max(cand, key=lambda z: z[key])
+            return s[key], s["t_" + key] if "t_" + key in s else s["t1"]
 
         def advance(t, y, t1, eng, coast, stop_meco, rec_end=False):
             """把状态积分到 t1. 返回 (t, y, hit); 闭环一级段遇到燃尽时 hit="meco" 并停在该点.
@@ -282,6 +300,7 @@ class Simulator:
                     continue
                 high = coast and altitude(y) > h_coast
                 n = max(1, math.ceil((b - a) / (dt_coast if high else dt) - 1e-12))
+                new_seg(a, eng)
                 k = 1
                 while t < b - 1e-13:
                     tnext = a + k * (b - a) / n
@@ -292,7 +311,7 @@ class Simulator:
                         t, y = t + he, y_e
                         flags["fair"] = False
                         res.tl["fair"] = t
-                        track(t, aux_e, eng)
+                        track(t, aux_e)
                         res.events.append(dict(name=EV_FAIR, t=t, y=y_e, dm=R.fairing_mass))
                         y = y_e[:6] + (y_e[6] - R.fairing_mass,)
                         if rec_on:
@@ -302,10 +321,10 @@ class Simulator:
                     if stop_meco and y[6] > m_meco >= y_new[6]:
                         he = locate(t, y, tnext - t, eng, lambda s: s[6] <= m_meco)
                         y_e, aux_e = step(t, y, he, eng)
-                        track(t + he, aux_e, eng)
+                        track(t + he, aux_e)
                         return t + he, y_e, "meco"
                     t, y = tnext, y_new
-                    track(t, aux_new, eng)
+                    track(t, aux_new)
                     if rec_on and k == n and (any(abs(b - g) < 1e-9 for g in grid) or (rec_end and b >= t1 - 1e-12)):
                         rec(t, y, eng)                           # 记录行在真实末端状态上重算辅助量
                     k += 1
@@ -323,7 +342,6 @@ class Simulator:
             tabs["thr1"] = tabs["thr2"] = None
             t, y = 0.0, y0
             event(EV_LIFTOFF, t, y, 0.0)
-            track(t, rhs(t, y, 1, True)[1], 1)
             marks = sorted(set(c for tb in (tabs["phi"], tabs["psi"]) if tb for c in tb.t if 0.0 < c < 600.0)
                            | ({k * record for k in range(1, math.ceil(600.0 / record))} if rec_on else set())
                            | {600.0})
@@ -362,7 +380,6 @@ class Simulator:
             tabs["psi"] = resolve(prog.psi, res.tl) if prog.psi else None
             t, y = 0.0, y0
             event(EV_LIFTOFF, t, y, 0.0)
-            track(t, rhs(t, y, 1, True)[1], 1)
             t, y, _ = advance(t, y, t_meco, 1, False, False)
 
         # ---------------- 事件序列 ----------------
@@ -382,8 +399,18 @@ class Simulator:
         event(EV_TF, t, y, 0.0)
 
         res.final = y
-        met["mass_err"] = y[6] - (R.s2_burnout_mass + mpl)
-        res.met = met
+        met = dict(
+            qmax=peak("q", lambda s: True)[0], alp_max=peak("alp", lambda s: True)[0],
+            alp_tr=peak("alp_tr", lambda s: s["tr"])[0],
+            nx1=peak("nx", lambda s: s["eng"] == 1)[0], nx2=peak("nx", lambda s: s["eng"] == 2)[0],
+            nymax=peak("ny", lambda s: True)[0], nzmax=max(s["nz"] for s in segs), alp_rate=peak("rate", lambda s: True)[0],
+            eta_min=eta_rng[0], eta_max=eta_rng[1], mass_err=y[6] - (R.s2_burnout_mass + mpl),
+            t_qmax=peak("q", lambda s: True)[1], t_alp_max=peak("alp", lambda s: True)[1],
+            t_alp_tr=peak("alp_tr", lambda s: s["tr"])[1], t_nx1=peak("nx", lambda s: s["eng"] == 1)[1],
+            t_nx2=peak("nx", lambda s: s["eng"] == 2)[1], t_nymax=peak("ny", lambda s: True)[1],
+            t_alp_rate=peak("rate", lambda s: True)[1])
+        res.met, res.segs = met, segs
+        res.tabs = dict(tabs)                      # 已解析成绝对时刻的各通道节点表 (导出程序表用)
         if flags["fair"]:
             res.reason = "全程未达到抛罩高度 100 km"
         elif y[6] <= 0.0 or not all(math.isfinite(v) for v in y):

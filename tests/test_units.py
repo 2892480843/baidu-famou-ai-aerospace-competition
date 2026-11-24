@@ -124,6 +124,37 @@ def test_program():
     check("节点计数: 共线点与全零通道不计", (n1, n2, n3) == (5, 0, 4), "%d %d %d (期望 5 0 4)" % (n1, n2, n3))
 
 
+def test_design(dp):
+    """设计向量 <-> 飞行程序: 节点取值正确、投影工具能精确再现同节点的分段线性程序、程序表合成正确."""
+    from src import design as D
+    for layout in D.LAYOUTS:
+        D.use_layout(layout)
+        x = np.array([D.SCALE[i] * (0.3 + 0.05 * i) for i in range(D.N)])
+        x = np.array([min(max(v, lo), hi) for v, (lo, hi) in zip(x, D.bounds())])
+        x[D.INDEX["az"]] = 42.94
+        prog = D.to_program(x)
+        nodes = [(k, a, u) for k, a, u in D.node_list()[0] if k is not None]
+        ok = len(nodes) == len(prog.phi) - 1
+        for (k, a, u), (pa, pu, pv) in zip(nodes, prog.phi[1:]):
+            if a[0] == "T":                              # 一级自由节点: 绝对时刻来自设计向量
+                ok = ok and pa == "ABS" and abs(pu - D.node_time(a, u, None, x)) < 1e-12
+            else:
+                ok = ok and pa == a and pu == u
+            ok = ok and abs(pv - x[D.INDEX[k]]) < 1e-12
+        check("设计 %s: 设计向量 -> 节点表 取值正确" % layout, ok)
+    D.use_layout("P9Y3")
+    x = np.zeros(D.N)
+    for k, v in dict(mpl=8700.0, az=42.94, tb1=170.0, tcoast=360.0, t1=13.0, dt2=22.0, dt3=33.0, p1=82.0, p2=78.0, p3=43.0,
+                     p4=25.0, p_ign=26.0, p_end1=17.0, p_r=1.0, p_f=-2.0, ta=128.0, eb=0.69).items():
+        x[D.INDEX[k]] = v
+    tl = dict(meco=159.5, sep=163.5, ign=169.5, seco1=339.5, restart=699.5, tf=732.0)
+    target = D.to_program(x).phi
+    tab = D.Piecewise([D.node_time(a, u, tl, x) for a, u, _ in target], [v for _, _, v in target])
+    x2 = D.fit_values(np.zeros(D.N) + x, tl, tab)        # 目标本身就是同节点的分段线性函数 -> 应精确再现
+    err = max(abs(x2[D.INDEX[k]] - x[D.INDEX[k]]) for k in ("p1", "p2", "p3", "p4", "p_ign", "p_end1", "p_r", "p_f"))
+    check("设计: 加权最小二乘投影对同节点的分段线性程序精确再现", err < 1e-9, "最大偏差 %.1e" % err)
+
+
 def test_simulator(sim, dp):
     nodes = tuple(("ABS", float(r["T[s]"]), float(r["PHI[deg]"])) for r in csv.DictReader(open(dp.baseline_program, encoding="utf-8")))
     prog = simulate.Program(phi=nodes, tb1=166.19, tcoast=352.13)
@@ -171,6 +202,7 @@ def main(pkg):
     test_aero(tab)
     test_geometry(R, dp)
     test_program()
+    test_design(dp)
     test_simulator(sim, dp)
     print("约束限值 (来自 constraints.txt): 终端 dh=%.0f m dV=%.0f m/s dgam=%.1f° dinc=%.1f°; 过程 q=%.0f Pa alpha=%.0f/%.0f° "
           "nx=%.0f/%.0f g ny=%.0f g; 控制 rate=%.1f°/s 节点<=%d 节流 %s" % (

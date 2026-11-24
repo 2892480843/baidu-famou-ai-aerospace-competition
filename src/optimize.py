@@ -1,0 +1,386 @@
+"""弹道优化器: 两层结构 —— 内层牛顿配平终端条件, 外层 SLSQP (中心差分梯度, 多进程并行求值).
+
+问题列式
+--------
+  max   m_pl(x)
+  s.t.  终端  h_f = 500 km, V_f = 7612.6 m/s, gamma_f = 0, i_f = 55 度      (等式, 按规则容差的 1% 归一)
+        过程  q, alpha (跨声速/其他段), n_x (一级/二级), n_y, dalpha/dt       (不等式, 按内缩限值归一)
+        结构  一级最后一个自由俯仰节点须早于一级关机
+
+两层结构 (赛题说明 7.1 节推荐的 "外层优化、内层配平"):
+  内层  恰好取 4 个设计分量 (载荷、方位角必选, 另两个从候选池按雅可比条件数自动选出), 用阻尼牛顿使
+        四项终端残差归零. 恰定方程组的解局部唯一, 降维目标才是 z 的确定的光滑函数, 隐函数梯度才精确;
+        载荷因此是配平出来的结果, 而不是一步步挪出来的优化变量.
+  外层  只对其余 "形状" 分量做不等式约束优化, 每个迭代点的终端条件都严格成立.
+        目标与约束对形状分量的梯度用隐函数定理: dx_w/dz = -(dR/dw)^+ dR/dz, 与内层雅可比取自同一批差分.
+
+过程约束不是全程取一个最大值, 而是 "每个节点区间各一分量": 最优点处往往是几个局部峰同时到限
+(例如一级轴向过载在节流起点与关机点同时到 4 g), 全程取最大会把它们的梯度混在一起.
+
+设计向量的定义见 design.py.
+"""
+import itertools
+import time
+
+import numpy as np
+from scipy.optimize import minimize
+
+from . import design
+from .evaluate import INK, TARGET, TIGHT
+
+BIG = 50.0                                               # 不完整弹道的罚量 (归一化单位)
+EQ_SCALE = np.array([100.0, 0.5, 0.005, 0.005])          # = 规则终端容差的 1%: m, m/s, deg, deg
+SEG_KEYS = ("q", "alp", "alp_tr", "rate", "ny", "nx", "nx")            # 每个节点区间的 7 个不等式分量
+SEG_LIMITS = ("q", "alp", "alp_tr", "rate", "ny", "nx1", "nx2")
+N_EQ = 4
+TRIM_POOL = ("tcoast", "tb1", "p_end1", "p_r", "p_f")      # 内层配平分量的候选池 (载荷、方位角必选, 再从中选两个)
+MAX_TIGHTEN_STEPS = 4          # 过程约束限值从 "起点可行" 收紧到内缩限值所用的级数 (最多)
+
+
+def residuals(endpoint, target):
+    """四项终端残差 (规则容差的 1% 为 1)."""
+    h, v, g, i = endpoint
+    return np.array([(h - target["h"]) / EQ_SCALE[0], (v - target["v"]) / EQ_SCALE[1],
+                     (g - target["gamma"]) / EQ_SCALE[2], (i - target["inc"]) / EQ_SCALE[3]])
+
+
+class Problem:
+    """原问题 (含等式约束) 的评估包装: 给定设计向量 -> (f, 等式残差, 不等式裕度) 及其差分雅可比.
+
+    fixed 中的设计分量不参与优化. 相同的设计点只评估一次 (缓存).
+    """
+
+    def __init__(self, evaluator, fixed=(), dt=0.5, dt_coast=5.0, target=None, tight=None):
+        self.ev = evaluator
+        self.dt, self.dt_coast = dt, dt_coast
+        self.target = dict(TARGET if target is None else target)
+        self.lim = dict(TIGHT if tight is None else tight)
+        self.free = design.free_mask(fixed)
+        self.step = design.fd_steps(fixed)
+        self.scale = design.scales()                  # 优化在 x / scale 的归一化空间里进行
+        lay = design.LAYOUT
+        self.n_seg = 8 + lay["s1"] + len(lay["b1"]) + len(lay["c2"]) + len(lay["b2"])   # 节点区间数
+        self.n_in = self.n_seg * len(SEG_KEYS) + 1
+        self.cache = {}
+        self.n_runs = 0
+
+    def expand(self, z, x_ref):
+        """归一化的自由分量 z -> 完整设计向量 (其余分量取 x_ref)."""
+        x = np.array(x_ref, float)
+        x[self.free] = np.asarray(z, float) * self.scale[self.free]
+        return x
+
+    def reduce(self, x):
+        return np.asarray(x, float)[self.free] / self.scale[self.free]
+
+    def margins(self, segs, x, tl, cap=None):
+        """不等式裕度: 每个节点区间的 q / alpha / 跨声速 alpha / 攻角变化率 / n_y / n_x (一级限值) / n_x (二级限值),
+        再加结构约束. 按内缩限值归一, >= 0 为满足. cap 给出时把裕度截断到不超过 cap."""
+        lim = self.lim
+        g = []
+        for s in segs[:self.n_seg]:
+            for c, k in zip(SEG_KEYS, SEG_LIMITS):
+                if k == "nx1" and s["eng"] != 1:
+                    m = 1.0                             # 一级轴向过载限值只管一级燃烧区间
+                elif k == "nx2" and s["eng"] != 2:
+                    m = 1.0                             # 二级限值只管二级点火区间
+                else:
+                    m = (lim[k] - s[c]) / lim[k]
+                g.append(min(m, cap) if cap is not None else m)
+        g += [1.0] * (self.n_in - 1 - len(g))         # 区间个数不足时补齐 (节点重合会使区间变少)
+        last = (tl["meco"] - 1.0 - design.stage1_last_node(x)) / 10.0 if "meco" in tl else -BIG
+        g.append(min(last, cap) if cap is not None else last)
+        return np.array(g)
+
+    def _out(self, d, x):
+        if not d.get("ok"):
+            if "endpoint" not in d:
+                return -d["mpl"] / 1000.0 + BIG, np.full(N_EQ, BIG), np.full(self.n_in, -BIG)
+            return (-d["mpl"] / 1000.0 + BIG, residuals(d["endpoint"], self.target) + BIG,
+                    self.margins(d.get("segs", []), x, d.get("tl", {}), cap=-BIG))
+        return -d["payload"] / 1000.0, residuals(d["endpoint"], self.target), self.margins(d["segs"], x, d["tl"])
+
+    def evaluate(self, xs):
+        keys = [tuple(np.round(x, 10)) for x in xs]
+        todo = [i for i, k in enumerate(keys) if k not in self.cache]
+        if todo:
+            self.n_runs += len(todo)
+            for i, d in zip(todo, self.ev.run([xs[i] for i in todo], dt=self.dt, dt_coast=self.dt_coast)):
+                self.cache[keys[i]] = self._out(d, xs[i])
+        return [self.cache[k] for k in keys]
+
+    def at(self, x):
+        x = np.asarray(x, float)
+        return self.evaluate([x])[0]
+
+    def jac_all(self, x):
+        """在 x 处对全部自由分量做中心差分 -> (目标梯度, 等式雅可比, 不等式雅可比), 均对归一化变量."""
+        x = np.asarray(x, float)
+        idx = np.where(self.free)[0]
+        pts = [x]
+        for i in idx:
+            xp, xm = x.copy(), x.copy()
+            xp[i] += self.step[i]
+            xm[i] -= self.step[i]
+            pts += [xp, xm]
+        f, eq, ineq = (np.array(v) for v in zip(*self.evaluate(pts)))
+        den = 2.0 * self.step[idx]
+        return ((f[1::2] - f[2::2]) / den * self.scale[idx],
+                (eq[1::2] - eq[2::2]).T / den * self.scale[idx],
+                (ineq[1::2] - ineq[2::2]).T / den * self.scale[idx])
+
+
+def trim(ev, x, names=("mpl", "az", "tcoast", "p_end1"), dt=0.1, dt_coast=0.1, tol=1e-3, max_iter=15, target=None):
+    """内层配平 (带 LM 阻尼的牛顿法): 只动 names 指出的 4 个设计分量 (不越界), 把四项终端残差压到 tol 以内.
+
+    雅可比为中心差分, 在同一批并行评估里算完. 返回 (x, 最大残差, 迭代次数).
+    """
+    x = np.asarray(x, float)
+    tgt = dict(TARGET if target is None else target)
+    idx = [design.INDEX[n] for n in names]
+    steps = np.array([design.SPEC[i][3] for i in idx]) * 5.0
+    sc = np.array([design.SCALE[i] for i in idx])
+    lo = np.array([design.SPEC[i][1] for i in idx])
+    hi = np.array([design.SPEC[i][2] for i in idx])
+
+    def resid_batch(z_list):
+        xs = []
+        for z in z_list:
+            xx = x.copy()
+            xx[idx] = z
+            xs.append(xx)
+        return np.array([residuals(d["endpoint"], tgt) if d.get("ok") else np.full(N_EQ, 1e3)
+                         for d in ev.run(xs, dt=dt, dt_coast=dt_coast)])
+
+    z = np.clip(x[idx].copy(), lo, hi)
+    r = resid_batch([z])[0]
+    best = (float(np.max(np.abs(r))), z.copy())
+    mu = 1e-3
+    for k in range(max_iter):
+        if np.max(np.abs(r)) < tol:
+            break
+        pts = []
+        for i in range(len(idx)):
+            zp, zm = z.copy(), z.copy()
+            zp[i] += steps[i]
+            zm[i] -= steps[i]
+            pts += [zp, zm]
+        jr = resid_batch(pts)
+        js = np.array([(jr[2 * i] - jr[2 * i + 1]) / (2.0 * steps[i]) for i in range(len(idx))]).T * sc
+        a, g = js.T @ js, js.T @ r
+        while True:
+            dz = -np.linalg.solve(a + mu * np.diag(np.diag(a)) + 1e-12 * np.eye(len(idx)), g)
+            z_new = np.clip(z + dz * sc, lo, hi)
+            r_new = resid_batch([z_new])[0]
+            if np.max(np.abs(r_new)) < np.max(np.abs(r)):
+                mu = max(mu / 3.0, 1e-9)
+                break
+            mu *= 10.0
+            if mu > 1e8:
+                break
+        z, r = z_new, r_new
+        if np.max(np.abs(r)) < best[0]:
+            best = (float(np.max(np.abs(r))), z.copy())
+        if mu > 1e8:
+            break
+    x = x.copy()
+    x[idx] = best[1]
+    return x, best[0], k + 1
+
+
+def choose_trim(ev, x, fixed=(), dt=0.5, dt_coast=5.0, pool=TRIM_POOL):
+    """选出内层配平用的 4 个设计分量: 载荷、方位角必选, 再从候选池 (未被固定的) 里选两个,
+    使终端残差对这 4 个分量的雅可比在尺度归一后条件数最小. 返回 (分量名元组, 条件数)."""
+    x = np.asarray(x, float)
+    cand = ["mpl", "az"] + [n for n in pool if n not in fixed]
+    idx = [design.INDEX[n] for n in cand]
+    steps = np.array([design.SPEC[i][3] for i in idx]) * 5.0
+    pts = []
+    for i, h in zip(idx, steps):
+        xp, xm = x.copy(), x.copy()
+        xp[i] += h
+        xm[i] -= h
+        pts += [xp, xm]
+    rr = np.array([residuals(d["endpoint"], TARGET) if d.get("ok") else np.full(N_EQ, 1e3)
+                   for d in ev.run(pts, dt=dt, dt_coast=dt_coast)])
+    jac = np.array([(rr[2 * k] - rr[2 * k + 1]) / (2.0 * steps[k]) for k in range(len(cand))]).T
+    sc = np.array([design.SCALE[i] for i in idx])
+    best = None
+    for pair in itertools.combinations(range(2, len(cand)), 2):
+        cols = [0, 1, *pair]
+        cond = float(np.linalg.cond(jac[:, cols] * sc[cols]))
+        if best is None or cond < best[1]:
+            best = (tuple(cand[c] for c in cols), cond)
+    return best
+
+
+class ReducedProblem:
+    """外层问题: 自变量 z 是除配平分量以外的自由设计分量 (归一化), 终端等式由内层配平吸收.
+
+    eval(z) 先配平再评估; jac(z) 在配平后的点上对全部自由分量做一批差分, 再用隐函数定理折算到 z.
+    """
+
+    def __init__(self, evaluator, fixed=(), tight=None, dt=0.5, dt_coast=5.0, trim_names=("mpl", "az", "tcoast", "p_end1")):
+        self.ev, self.trim_names = evaluator, tuple(trim_names)
+        self.prob = Problem(evaluator, fixed=fixed, tight=tight, dt=dt, dt_coast=dt_coast)
+        free_idx = np.where(self.prob.free)[0]
+        pos = {int(i): k for k, i in enumerate(free_idx)}
+        self.w_idx = np.array([design.INDEX[n] for n in self.trim_names])
+        self.w_pos = np.array([pos[i] for i in self.w_idx])
+        self.z_pos = np.array([k for k in range(len(free_idx)) if k not in self.w_pos])
+        self.mpl_pos = pos[design.INDEX["mpl"]]
+        self.cache, self.jac_cache = {}, {}
+        self.x_last = None                           # 最近一次配平结果 (用于热启动)
+
+    def full(self, z, x_ref):
+        """外层变量 z -> 完整设计向量 (配平分量先取 x_ref 的值, 再由内层配平决定)."""
+        x = np.array(x_ref, float)
+        zfull = x[self.prob.free] / self.prob.scale[self.prob.free]
+        zfull[self.z_pos] = z
+        x[self.prob.free] = zfull * self.prob.scale[self.prob.free]
+        return x
+
+    def eval(self, z, x_ref):
+        key = tuple(np.round(z, 10))
+        if key not in self.cache:
+            x = self.full(z, x_ref)
+            if self.x_last is not None:              # 配平分量从上一次的配平结果出发
+                x[self.w_idx] = self.x_last[self.w_idx]
+            x, res, _ = trim(self.ev, x, names=self.trim_names, dt=self.prob.dt,
+                             dt_coast=self.prob.dt_coast, tol=1e-5, max_iter=8)     # 收敛足够紧, 目标才光滑
+            self.x_last = x
+            f, eq, g = self.prob.at(x)
+            self.cache[key] = (f + 100.0 * max(0.0, res - 1e-4), g, x, res)   # 配平不到位时加罚
+        return self.cache[key]
+
+    def jac(self, z, x_ref):
+        key = tuple(np.round(z, 10))
+        if key not in self.jac_cache:
+            x = self.eval(z, x_ref)[2]
+            jf, je, ji = self.prob.jac_all(x)
+            a = -np.linalg.pinv(je[:, self.w_pos]) @ je[:, self.z_pos]     # dx_w/dz (配平失败时雅可比退化, 用伪逆)
+            self.jac_cache[key] = (jf[self.z_pos] + jf[self.w_pos] @ a, ji[:, self.z_pos] + ji[:, self.w_pos] @ a)
+        return self.jac_cache[key]
+
+
+def solve_reduced(rp, x0, maxiter=150, ftol=1e-10, verbose=False, label=""):
+    """在降维问题上从 x0 出发做一次 SLSQP. 返回 (x, 诊断字典)."""
+    x0 = np.asarray(x0, float)
+    t0 = time.perf_counter()
+    hist = []
+    keep = set(np.where(rp.prob.free)[0][rp.z_pos].tolist())          # 外层变量在完整设计向量里的位置
+    bounds = [(b[0] / sc, b[1] / sc) for k, (b, sc) in enumerate(zip(design.bounds(), rp.prob.scale)) if k in keep]
+    it = {"k": 0}
+
+    def cb(z):
+        it["k"] += 1
+        f, g, x, res = rp.eval(z, x0)
+        hist.append([it["k"], x[0], min(g), res, x.tolist()])
+        if verbose and (it["k"] % 10 == 0 or it["k"] == 1):
+            print("  [%s] it=%3d 载荷=%9.3f 最小裕度=%+.4f 配平残差=%.1e 累计 %.0fs" % (
+                label, it["k"], x[0], min(g), res, time.perf_counter() - t0), flush=True)
+
+    r = minimize(lambda z: rp.eval(z, x0)[0], rp.prob.reduce(x0)[rp.z_pos], jac=lambda z: rp.jac(z, x0)[0],
+                 bounds=bounds, method="SLSQP",
+                 constraints=[dict(type="ineq", fun=lambda z: rp.eval(z, x0)[1], jac=lambda z: rp.jac(z, x0)[1])],
+                 options=dict(maxiter=maxiter, ftol=ftol), callback=cb)
+    x = rp.eval(r.x, x0)[2]
+    f, g, _, res = rp.eval(r.x, x0)
+    info = dict(success=bool(r.success), message=str(r.message), nit=int(r.nit), seconds=time.perf_counter() - t0,
+                payload=float(x[0]), min_ineq=float(min(g)), trim_res=float(res), hist=hist)
+    return x, info
+
+
+def _best_feasible(info, tol_res=1e-2, tol_in=2e-3):
+    """迭代历史里 (当前限值下) 可行的载荷最大的设计; 没有则返回 None."""
+    best = None
+    for row in info["hist"]:
+        if row[3] < tol_res and row[2] > -tol_in and (best is None or row[1] > best[1]):
+            best = row
+    return np.array(best[4]) if best else None
+
+
+def stage_factors(digest, n_max=MAX_TIGHTEN_STEPS):
+    """过程约束限值的收紧序列: 从 "刚好让当前设计可行" 的放大倍数收到 1.0 (内缩限值). 起点已可行时只有 1.0 一级."""
+    if not digest.get("ok"):
+        return [1.0]
+    over = max(digest["met"][k] / TIGHT[lim] for k, lim in INK.items())
+    f0 = over * 1.03
+    if f0 <= 1.06:                                  # 起点只有百分之几的越界: 直接在内缩限值上求解
+        return [1.0]
+    return [float(v) for v in np.geomspace(f0, 1.0, min(n_max, 2 + int(np.ceil(np.log(f0) / np.log(1.5)))))][::-1]
+
+
+def violation(ev, x, tight=None, fixed=(), dt=0.5, dt_coast=5.0):
+    """设计点对 (给内缩限值的) 过程约束的最大相对越界 (满足时为 0) 与评估摘要."""
+    prob = Problem(ev, fixed=fixed, tight=tight, dt=dt, dt_coast=dt_coast)
+    d = ev.run([np.asarray(x, float)], dt=dt, dt_coast=dt_coast)[0]
+    if not d.get("ok"):
+        return BIG, d
+    return float(max(0.0, -min(prob.margins(d["segs"], x, d["tl"])))), d
+
+
+def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=1e-3, backoff_iter=40, verbose=False, label="",
+          trim_names=None):
+    """求解一个设计点: 选配平分量 -> 牛顿配平 -> 过程约束限值逐级收紧的外层 SLSQP -> 回退 -> 终态配平.
+
+    每一级都从上一级的解出发; 某一级终点不可行时退回该级迭代历史里最好的可行点.
+    回退: 最后把限值再收紧 backoff 做一轮短迭代, 使数值残差 (1e-5 量级) 也落在内缩限值以内.
+    返回 (x, 汇总字典: 配平分量及其条件数, 各阶段记录, 评估摘要).
+    """
+    x = np.asarray(x0, float)
+    if trim_names is None:
+        trim_names, cond = choose_trim(ev, x, fixed, dt, dt_coast)
+        if verbose:
+            print("  [%s] 配平分量 %s, 雅可比条件数 %.1f" % (label, trim_names, cond), flush=True)
+    x, res0, _ = trim(ev, x, names=trim_names, dt=dt, dt_coast=dt_coast)
+    log = []
+
+    def run(fac, maxiter_i, x_start, name):
+        rp = ReducedProblem(ev, fixed=fixed, tight={k: v * fac for k, v in TIGHT.items()}, dt=dt, dt_coast=dt_coast,
+                            trim_names=trim_names)
+        x_out, info = solve_reduced(rp, x_start, maxiter=maxiter_i, verbose=verbose, label="%s %s" % (label, name))
+        log.append(dict(stage=name, factor=fac, success=info["success"], message=info["message"], nit=info["nit"],
+                        seconds=info["seconds"], payload=info["payload"], min_ineq=info["min_ineq"], trim_res=info["trim_res"]))
+        if verbose:
+            print("  [%s %s] 载荷=%.3f nit=%d %.1fs 终点: 配平残差 %.1e 最小裕度 %+.5f  %s" % (
+                label, name, info["payload"], info["nit"], info["seconds"], info["trim_res"], info["min_ineq"],
+                info["message"][:40]), flush=True)
+        feas = _best_feasible(info)
+        return x_out, (feas if feas is not None and (info["trim_res"] > 1e-2 or info["min_ineq"] < -2e-3) else None)
+
+    for fac in stage_factors(ev.run([x], dt=dt, dt_coast=dt_coast)[0]):
+        x_new, feas = run(fac, maxiter, x, "限值x%.3f" % fac)
+        x = feas if feas is not None else x_new
+    if backoff > 0.0:
+        x_b, feas_b = run(1.0 - backoff, backoff_iter, x, "回退")
+        cands = [x, x_b] + ([feas_b] if feas_b is not None else [])
+        scored = [(violation(ev, c, dt=dt, dt_coast=dt_coast)[0], -float(c[0]), k) for k, c in enumerate(cands)]
+        x = cands[min(scored)[2]]                   # 越界最小者优先, 其次载荷大者
+    x, res1, _ = trim(ev, x, names=trim_names, dt=dt, dt_coast=dt_coast)
+    return x, dict(trim_names=list(trim_names), trim_cond=cond, stages=log, trim_res0=res0, trim_res1=res1,
+                   digest=ev.run([x], dt=dt, dt_coast=dt_coast)[0])
+
+
+def polish(ev, x, trim_names, dt=0.1, target=None):
+    """细步长定稿: 在 dt 上用同一组配平分量重新配平并评估, 返回 (x, 评估摘要)."""
+    x, res, _ = trim(ev, x, names=trim_names, dt=dt, dt_coast=dt, tol=1e-4, target=target)
+    return x, ev.run([x], dt=dt, dt_coast=dt)[0]
+
+
+def describe(x, d, label=""):
+    """打印摘要: 载荷、可行性、时序、峰值."""
+    from .evaluate import check
+    ok, dev, viol = check(d)
+    tl, m = d.get("tl", {}), d.get("met", {})
+    print("[%s] 载荷=%.3f kg 可行=%s%s t_f=%.2f 滑行=%.2f tb1=%.3f A0=%.4f" % (
+        label, x[0], ok, "" if ok else " 越界:" + ",".join(viol), tl.get("tf", float("nan")), x[design.INDEX["tcoast"]],
+        x[design.INDEX["tb1"]], x[design.INDEX["az"]]), flush=True)
+    if d.get("ok"):
+        print("     终端偏差 dh=%+.3f m dv=%+.5f m/s dgam=%+.6f deg dinc=%+.6f deg" % (
+            dev["dh"], dev["dv"], dev["dgamma"], dev["dinc"]))
+        print("     峰值 q=%.3f kPa alp=%.3f alp_tr=%.3f nx1=%.4f nx2=%.3f ny=%.4f rate=%.3f" % (
+            m["qmax"] / 1e3, m["alp_max"], m["alp_tr"], m["nx1"], m["nx2"], m["nymax"], m["alp_rate"]))
+        print("     事件 " + " ".join("%s=%.1fs/%.0fkm/%.0f" % (e[0][:4], e[1], e[2] / 1e3, e[3]) for e in d["events"][1:]))
+    else:
+        print("     不完整:", d.get("reason"))
