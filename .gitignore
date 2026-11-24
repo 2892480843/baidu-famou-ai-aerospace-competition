@@ -1,0 +1,11 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# 系统
+.DS_Store
+# 规则原文的 PDF 页面渲染稿（核对公式用的临时图，可由 notes/ 下脚本重新生成）
+notes/pdf_pages/
+# 体积极大或不适合入库的中间产物
+*.npy.tmp
