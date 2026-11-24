@@ -1,0 +1,188 @@
+"""单元测试 (自写断言脚本, 不依赖 pytest). 用法: python tests/test_units.py <数据包目录>
+
+通过线 (赛题一决赛执行方案 阶段 A):
+  大气 6 个校核点偏差 < 1%; 86 km 处及以上 rho = 0、Ma 记 0、压强有限;
+  气动表格点回读误差 < 1e-12, 钳位正确; 轨道根数正反算误差 < 1 m; 质量收支闭合 < 0.1 kg.
+"""
+import csv
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src import aero, columns, geometry as geo, params, program, simulate  # noqa: E402
+from src.atmosphere import H_CUT, LAYERS  # noqa: E402
+
+CHECKS = []          # (名称, 是否通过, 实测值文本)
+
+
+def check(name, cond, detail=""):
+    CHECKS.append((name, bool(cond), detail))
+
+
+def test_atmosphere(atm):
+    pts = [(0, 1.225), (11000, 0.3639), (20000, 0.0880), (32000, 0.01323), (47000, 1.428e-3), (71000, 6.42e-5)]
+    devs = [abs(atm.at(h)[0] / ref - 1.0) for h, ref in pts]
+    check("大气: 6 个校核点偏差 < 1%", max(devs) < 0.01, "最大偏差 %.3f%%" % (100 * max(devs)))
+    rho, sound, p = atm.at(H_CUT)
+    ok = rho == 0.0 and sound == 0.0 and math.isfinite(p) and p > 0.0
+    for h in (86000.0, 90000.0, 200000.0, 700000.0):
+        r1, s1, p1 = atm.at(h)
+        ok &= r1 == 0.0 and s1 == 0.0 and math.isfinite(p1)
+    check("大气: 86 km 及以上 rho=0、声速记 0、压强有限", ok, "p(86 km)=%.4f Pa, p(700 km)=%.3e Pa" % (p, atm.at(7e5)[2]))
+    below = atm.at(H_CUT - 1e-6)
+    check("大气: 压强在 86 km 截断处连续", abs(below[2] - p) < 1e-9 * p, "|dp|/p = %.1e" % (abs(below[2] - p) / p))
+    jumps = max(abs(atm.at(h - 1e-6)[2] - atm.at(h)[2]) / atm.at(h)[2] for h, _, _ in LAYERS[1:])
+    check("大气: 各层边界处压强连续", jumps < 1e-9, "最大相对跳变 %.1e" % jumps)
+    check("大气: 海平面压强 = p0", abs(atm.at(0.0)[2] - atm.p0) < 1e-9 * atm.p0, "p(0)=%.6f Pa" % atm.at(0.0)[2])
+    hs = np.linspace(-500.0, 7e5, 2001)
+    rho_v, sound_v, p_v = atm.state(hs)
+    ref = np.array([atm.at(float(h)) for h in hs])
+    err = max(np.max(np.abs(rho_v - ref[:, 0]) / 1.225), np.max(np.abs(sound_v - ref[:, 1]) / 340.3),
+              np.max(np.abs(p_v - ref[:, 2]) / atm.p0))
+    check("大气: 向量化与标量实现一致", err < 1e-13, "最大相对差 %.1e" % err)
+
+
+def test_aero(tab):
+    err = 0.0
+    for i, m in enumerate(tab.ma):
+        for j, a in enumerate(tab.al):
+            cx, cy = tab(m, a)
+            err = max(err, abs(cx - tab.cx[i][j]), abs(cy - tab.cy[i][j]))
+    check("气动: 格点回读误差 < 1e-12", err < 1e-12, "最大 %.1e" % err)
+    top = tab(tab.ma[-1], tab.al[-1])
+    clamp_m = tab(15.0, 0.0)
+    clamp_a = tab(5.0, 20.0)
+    clamp_lo = tab(0.05, 0.0)
+    check("气动: Ma=15 钳位到 Ma=10", clamp_m == tab(10.0, 0.0) and top == tab(15.0, 12.0), "cx=%.5f" % clamp_m[0])
+    check("气动: alpha=20 钳位到 12 度 (负攻角取绝对值)", clamp_a == tab(5.0, 12.0) and tab(5.0, -20.0) == clamp_a,
+          "cx=%.5f cy=%.5f" % clamp_a)
+    check("气动: Ma=0.05 钳位到 0.3", clamp_lo == tab(0.3, 0.0), "cx=%.5f" % clamp_lo[0])
+    mid = tab(0.5 * (tab.ma[3] + tab.ma[4]), 0.5 * (tab.al[2] + tab.al[3]))
+    avg = 0.25 * (tab(tab.ma[3], tab.al[2])[0] + tab(tab.ma[4], tab.al[2])[0] + tab(tab.ma[3], tab.al[3])[0] + tab(tab.ma[4], tab.al[3])[0])
+    check("气动: 双线性插值在格点中心等于四点平均", abs(mid[0] - avg) < 1e-12, "|d| = %.1e" % abs(mid[0] - avg))
+    rng = np.random.default_rng(42)
+    ma, al = rng.uniform(0.0, 15.0, 500), rng.uniform(-25.0, 25.0, 500)
+    cx_v, cy_v = tab.eval(ma, al)
+    cx_s = np.array([tab(float(m), float(a))[0] for m, a in zip(ma, al)])
+    check("气动: 向量化与标量实现一致", np.max(np.abs(cx_v - cx_s)) < 1e-12, "最大 %.1e" % np.max(np.abs(cx_v - cx_s)))
+
+
+def test_geometry(R, dp):
+    rng = np.random.default_rng(42)
+    worst_r = worst_v = 0.0
+    for _ in range(200):
+        r = rng.normal(size=3)
+        r *= rng.uniform(6.5e6, 7.5e6) / np.linalg.norm(r)
+        v = rng.normal(size=3)
+        v *= math.sqrt(R.mu / np.linalg.norm(r)) * rng.uniform(0.9, 1.1) / np.linalg.norm(v)
+        el = geo.orbit_elements(r, v, R.mu, R.re)
+        r2, v2 = geo.state_from_elements(el, R.mu)
+        worst_r = max(worst_r, np.linalg.norm(r2 - r))
+        worst_v = max(worst_v, np.linalg.norm(v2 - v))
+    check("轨道根数: 正反算位置误差 < 1 m", worst_r < 1.0, "最大 %.2e m" % worst_r)
+    check("轨道根数: 正反算速度误差 < 1e-6 m/s", worst_v < 1e-6, "最大 %.2e m/s" % worst_v)
+    circ = dict(a=R.re + 500e3, e=0.0, inc=55.0, raan=90.0, argp=0.0, ta=123.0)
+    r2, v2 = geo.state_from_elements(circ, R.mu)
+    check("轨道根数: 500 km 圆轨道速度 = V_circ", abs(np.linalg.norm(v2) - R.v_circ) < 0.05,
+          "|dv| = %.4f m/s" % abs(np.linalg.norm(v2) - R.v_circ))
+    rows = list(csv.DictReader(open(dp.ref_trajectory, encoding="utf-8")))
+    last = rows[-1]
+    r = np.array([float(last[k]) for k in ("XI[m]", "YI[m]", "ZI[m]")])
+    v = np.array([float(last[k]) for k in ("VXI[m/s]", "VYI[m/s]", "VZI[m/s]")])
+    el = geo.orbit_elements(r, v, R.mu, R.re)
+    ref = next(csv.DictReader(open(dp.ref_orbit, encoding="utf-8")))
+    mine = [el["a"] / 1e3, el["e"], el["inc"], el["raan"], el["argp"], el["ta"], el["hp"] / 1e3, el["ha"] / 1e3, el["period"]]
+    theirs = [float(ref[k]) for k in ("a[km]", "e", "INC[deg]", "RAAN[deg]", "ARGP[deg]", "TA[deg]", "hp[km]", "ha[km]", "Period[s]")]
+    worst = max(abs(a - b) for a, b in zip(mine, theirs))
+    check("轨道根数: 由参考弹道末行复算 ref_orbit.csv", worst < 2e-3, "各列最大差 %.1e" % worst)
+    rhat0, nhat0, ehat0 = geo.launch_frame(R.lat0, R.lon0)
+    ea = geo.aim_vector(42.94, R.lat0, R.lon0)
+    vertical = geo.thrust_direction(90.0, 0.0, rhat0 * R.re, ea)
+    flat = geo.thrust_direction(0.0, 0.0, rhat0 * R.re, ea)
+    check("推力方向: PHI=90 沿地心矢径, PHI=0 沿瞄准方向", np.allclose(vertical, rhat0, atol=1e-15) and np.allclose(flat, ea, atol=1e-8),
+          "夹角 %.1e / %.1e rad" % (np.linalg.norm(vertical - rhat0), np.linalg.norm(flat - ea)))
+    lon, lat = geo.subpoint(rhat0 * R.re, 0.0, R.omega)
+    check("星下点: t=0 时经纬度等于发射点", abs(lon - R.lon0) < 1e-9 and abs(lat - R.lat0) < 1e-9, "%.4f, %.4f" % (lon, lat))
+    v0 = np.cross([0.0, 0.0, R.omega], rhat0 * R.re)
+    check("初始牵连速度: 大小 465.1*cos(B0) 且指向正东", abs(np.linalg.norm(v0) - R.omega * R.re * math.cos(math.radians(R.lat0))) < 1e-9
+          and np.allclose(v0 / np.linalg.norm(v0), ehat0), "|v0| = %.3f m/s" % np.linalg.norm(v0))
+
+
+def test_program():
+    pw = program.Piecewise([0.0, 10.0, 20.0], [1.0, 0.5, 0.5])
+    ok = (abs(pw.integral(0.0, 20.0) - 12.5) < 1e-12 and abs(pw.integral(5.0, 15.0) - 5.625) < 1e-12
+          and abs(pw.solve(0.0, 10.0) - 15.0) < 1e-9 and abs(pw.solve(0.0, 40.0) - 75.0) < 1e-9)
+    ok = ok and all(abs(pw.integral(0.0, pw.solve(0.0, x)) - x) < 1e-9 for x in (0.3, 7.5, 12.3, 33.0))
+    check("分段线性: 积分与反解自洽 (含末节点后保持端值)", ok)
+    check("分段线性: 端值非正且未达目标时无解", program.Piecewise([0.0, 1.0], [1.0, 0.0]).solve(0.0, 5.0) is None)
+    n1 = program.count_nodes([0, 5, 10, 20, 30], [90, 90, 80, 70, 70])
+    n2 = program.count_nodes([0, 1, 2, 3], [0.0, 0.0, 0.0, 0.0])
+    n3 = program.count_nodes([0, 1, 2, 3, 4], [0.0, 0.0, 1.0, 2.0, 2.0])
+    check("节点计数: 共线点与全零通道不计", (n1, n2, n3) == (5, 0, 4), "%d %d %d (期望 5 0 4)" % (n1, n2, n3))
+
+
+def test_simulator(sim, dp):
+    nodes = tuple(("ABS", float(r["T[s]"]), float(r["PHI[deg]"])) for r in csv.DictReader(open(dp.baseline_program, encoding="utf-8")))
+    prog = simulate.Program(phi=nodes, tb1=166.19, tcoast=352.13)
+    out = {}
+    for dt in (0.1, 0.25, 0.5, 1.0):
+        out[dt] = sim.fly(prog, 8214.70, 42.94, dt=dt, s1_glimit=4.0)
+    fine, coarse = out[0.1].endpoint(), out[0.5].endpoint()
+    check("积分: 步长 0.5 s 与 0.1 s 的终端差 < 1 m / 0.01 m/s",
+          abs(coarse[0] - fine[0]) < 1.0 and abs(coarse[1] - fine[1]) < 0.01,
+          "dh = %.3f m, dV = %.5f m/s, dgam = %.5f deg" % (coarse[0] - fine[0], coarse[1] - fine[1], coarse[2] - fine[2]))
+    check("积分: 步长 0.25 s 与 0.1 s 的终端差 < 0.5 m / 0.005 m/s",
+          abs(out[0.25].endpoint()[0] - fine[0]) < 0.5 and abs(out[0.25].endpoint()[1] - fine[1]) < 0.005)
+    check("质量: 收支闭合误差 < 0.1 kg", all(abs(r.met["mass_err"]) < 0.1 for r in out.values()),
+          "max |dm| = %.2e kg" % max(abs(r.met["mass_err"]) for r in out.values()))
+    # 开环模式: 节点全部作为断点, 质量被 RK4 精确积分, t_meco/t_f 由闭式反解
+    thr1 = (("ABS", 0.0, 1.0), ("ABS", 128.0, 1.0), ("ABS", 158.0, 0.6941))
+    prog2 = simulate.Program(phi=nodes, tb1=166.19, tcoast=352.13, thr1=thr1)
+    r2 = sim.fly(prog2, 8214.70, 42.94, dt=0.5)
+    m_at_meco = next(e["y"][6] for e in r2.events if e["name"] == simulate.EV_MECO)
+    dm = abs(m_at_meco - (sim.R.s1_dry + sim.R.s2_mass + sim.R.fairing_mass + 8214.70))
+    check("开环: 一级燃尽时刻由闭式质量反解, 与 RK4 积分质量一致 (< 1e-6 kg)", dm < 1e-6, "|dm| = %.2e kg" % dm)
+    check("开环: 质量收支闭合误差 < 1e-6 kg", abs(r2.met["mass_err"]) < 1e-6, "|dm| = %.2e kg" % r2.met["mass_err"])
+    # 积分器逐步 aux 与向量化列对拍
+    res = sim.fly(prog, 8214.70, 42.94, dt=0.1, record=0.5, s1_glimit=4.0)
+    a = res.aux
+    tab = columns.trajectory_columns(sim, 42.94, res.t, res.y[:, :3], res.y[:, 3:6], res.y[:, 6], res.eng,
+                                     a[:, simulate.A_ETA], a[:, simulate.A_PHI], a[:, simulate.A_PSI])
+    pairs = [("ALP[deg]", simulate.A_ALP, 1.0, 1e-6), ("BET[deg]", simulate.A_BET, 1.0, 1e-6), ("Ma", simulate.A_MA, 1.0, 1e-6),
+             ("Q[kPa]", simulate.A_Q, 1e-3, 1e-6), ("P[kN]", simulate.A_P, 1e-3, 1e-6), ("Drag[kN]", simulate.A_DRAG, 1e-3, 1e-6),
+             ("NX[g]", simulate.A_NX, 1.0, 1e-6), ("NY[g]", simulate.A_NY, 1.0, 1e-9), ("NZ[g]", simulate.A_NZ, 1.0, 1e-9)]
+    worst = max(np.max(np.abs(tab[k] - a[:, i] * s)) / tol for k, i, s, tol in pairs)
+    check("导出列: 积分器逐步辅助量与向量化重算一致 (按各自容差)", worst < 1.0, "最大 (偏差/容差) = %.2f" % worst)
+    names = [e["name"] for e in res.events]
+    ts = [e["t"] for e in res.events]
+    check("事件: 8 个事件齐全且按时刻非降", names[0] == simulate.EV_LIFTOFF and names[-1] == simulate.EV_TF and len(names) == 8
+          and all(b >= a for a, b in zip(ts, ts[1:])), " ".join(names))
+
+
+def main(pkg):
+    dp = params.DataPack(Path(pkg))
+    R, lim = dp.load()
+    tab = aero.AeroTable.load(dp.aero_table)
+    sim = simulate.Simulator(R, tab)
+    test_atmosphere(sim.atm)
+    test_aero(tab)
+    test_geometry(R, dp)
+    test_program()
+    test_simulator(sim, dp)
+    print("约束限值 (来自 constraints.txt): 终端 dh=%.0f m dV=%.0f m/s dgam=%.1f° dinc=%.1f°; 过程 q=%.0f Pa alpha=%.0f/%.0f° "
+          "nx=%.0f/%.0f g ny=%.0f g; 控制 rate=%.1f°/s 节点<=%d 节流 %s" % (
+              lim.dh, lim.dv, lim.dgamma, lim.dinc, lim.q_max, lim.alpha_tr, lim.alpha_max, lim.nx1_max, lim.nx2_max, lim.ny_max,
+              lim.alpha_rate, lim.max_nodes, lim.eta))
+    n_fail = 0
+    for name, ok, detail in CHECKS:
+        n_fail += not ok
+        print("  [%s] %s%s" % ("通过" if ok else "失败", name, ("  (" + detail + ")") if detail else ""))
+    print("合计 %d 项, 失败 %d 项" % (len(CHECKS), n_fail))
+    return 1 if n_fail else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "../千亿航天/数据包"))
