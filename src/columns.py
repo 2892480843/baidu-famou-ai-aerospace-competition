@@ -128,6 +128,6 @@ def row_number_format():
             "INC[deg]", "PHI[deg]", "ALP[deg]", "BET[deg]", "Ma", "Q[kPa]", "P[kN]", "Drag[kN]", "NX[g]", "NY[g]", "NZ[g]"]
     fmt = {k: "{:.4f}" for k in four}
     fmt.update({k: "{:.2f}" for k in ("T[s]", "Altitude[m]", "M[kg]", "DM[kg/s]")})
-    fmt["PSI[deg]"] = "{:.1f}"
+    fmt["PHI[deg]"] = fmt["PSI[deg]"] = "{:.6f}"          # 程序角给 6 位, 与程序表一致 (参考表 PHI 4 位、PSI 整列为 0)
     fmt["Downrange[km]"] = "{:.3f}"
     return fmt

@@ -7,8 +7,10 @@
   偏航 PSI  一次关机 -> 二次点火 -> 入轨   (节点都搭在俯仰已有的行上)
   一级节流  单段线性斜坡 (ta, 1.0) -> (TB, eb), 之后保持 eb 至一级关机
 
-主布局 P9Y3: 俯仰 9 个节点 + 偏航 3 个 = 12 个程序角节点; 加 2 个节流节点后程序表共 11 行,
-同时满足节点数的严格读法 (表 <= 12 行) 与宽松读法 (两通道合计 <= 12). 其余布局用于节点数的敏感性分析.
+主布局 P8Y2: 俯仰 8 个节点 (t=0、一级 2 个自由节点、一级关机、二级点火、一次关机、二次点火、入轨) + 偏航 2 个节点
+(一次关机、二次点火); 加 2 个节流节点后程序表共 10 行. 节点数的两种读法 (程序表行数 / 两通道折点合计, 偏航 "先平后斜"
+算 4 个折点) 都满足. 不用偏航的 P10Y0 程序表 12 行、折点 10 个, 但在扁平族末端 (tb1 > 193.5 s) 攻角约束压不住, 载荷低约 130 kg;
+P10Y2 载荷更高但折点合计 14 个, 只满足程序表行数的读法, 作为备选. 其余布局用于节点数的敏感性分析.
 """
 import numpy as np
 
@@ -19,18 +21,20 @@ TB = 152.5                                  # 一级节流斜坡终点 s (早于
 
 # 布局: s1 = 一级自由节点数; b1 / c2 / b2 = 各相位中段节点 (相位内比例, 至多一个); psi = 偏航节点组
 LAYOUTS = {
-    "P9Y3": dict(s1=3, b1=(), c2=(), b2=(), psi=True),      # 主布局: 俯仰 9 + 偏航 3
+    "P9Y3": dict(s1=3, b1=(), c2=(), b2=(), psi=True),
     "P9Y0": dict(s1=3, b1=(), c2=(), b2=(), psi=False),
-    "P10Y2": dict(s1=4, b1=(), c2=(), b2=(), psi="er"),
+    "P10Y2": dict(s1=4, b1=(), c2=(), b2=(), psi="er"),      # 备选: 俯仰 10 + 偏航 2 (两通道折点合计 14)
     "P8Y0": dict(s1=2, b1=(), c2=(), b2=(), psi=False),
     "P10Y0": dict(s1=4, b1=(), c2=(), b2=(), psi=False),
+    "P8Y2": dict(s1=2, b1=(), c2=(), b2=(), psi="er"),       # 主布局: 俯仰 8 + 偏航 2 (折点合计 12, 程序表 10 行)
+    "P8Y2T": dict(s1=2, b1=(), c2=(), b2=(), psi="er", tq="4n"),   # 同上, 节流改为 4 节点 (降推结束即转入斜坡): 程序表 12 行
     "P11Y0": dict(s1=4, b1=(0.5,), c2=(), b2=(), psi=False),
     "P12Y0": dict(s1=4, b1=(0.5,), c2=(0.5,), b2=(), psi=False),
     "P12Y3": dict(s1=4, b1=(0.5,), c2=(), b2=(), psi=True),
     "P13Y0": dict(s1=4, b1=(0.5,), c2=(0.5,), b2=(0.5,), psi=False),
     "P14Y3": dict(s1=5, b1=(0.5,), c2=(0.5,), b2=(), psi=True),
     "P15Y3": dict(s1=5, b1=(0.5,), c2=(0.5,), b2=(0.5,), psi=True),
-    # 带 "节流斗" (跨声速 / 最大动压段降推) 的布局: 只能满足宽松读法 (程序表行数超过 12)
+    # 带 "节流斗" (跨声速 / 最大动压段降推, tq=True: 斗 + 斜坡共 5 个节流节点) 的布局: 程序表行数超过 12, 只能满足折点读法
     "P13Y0T": dict(s1=4, b1=(0.5,), c2=(0.5,), b2=(0.5,), psi=False, tq=True),
     "P13Y3T": dict(s1=4, b1=(0.5,), c2=(0.5,), b2=(0.5,), psi=True, tq=True),
     "P15Y3T": dict(s1=5, b1=(0.5,), c2=(0.5,), b2=(0.5,), psi=True, tq=True),
@@ -46,7 +50,7 @@ _PSI_ANCHORS = dict(y_e1=("B1", 1.0), y_r=("R", 0.0), y_f=("B2", 1.0))
 _COMMON = [
     ("mpl", 3000.0, 20000.0, 1.0, 1000.0),          # 载荷 kg
     ("az", 38.0, 48.0, 0.01, 1.0),                  # 发射方位角 deg
-    ("tb1", 20.0, 198.0, 0.02, 10.0),               # 二级一次点火时长 s
+    ("tb1", 20.0, 199.0, 0.02, 10.0),               # 二级一次点火时长 s (二级满推总时长 199.37 s)
     ("tcoast", 1.0, 4000.0, 0.05, 100.0),           # 滑行时长 s
 ]
 _TIME = dict(t1=(1.0, 45.0, 0.02, 10.0), dt2=(1.0, 50.0, 0.02, 10.0), dt3=(1.0, 105.0, 0.02, 10.0),
@@ -79,8 +83,8 @@ def use_layout(name):
         if key not in _MID or lay[_MID[key]]:
             spec.append((key,) + _VAL[key])
     spec += [(k,) + _VAL[k] for k in _PSI_SETS[lay["psi"]]]
-    spec += [("ta",) + _VAL["ta"], ("eb",) + _VAL["eb"]]      # 一级节流斜坡起点 s 与末端节流比
-    if lay.get("tq"):
+    spec += ([] if lay.get("tq") == "4n" else [("ta",) + _VAL["ta"]]) + [("eb",) + _VAL["eb"]]   # 一级节流斜坡起点 s 与末端节流比
+    if lay.get("tq"):                                    # 节流斗: 中心时刻 s 与深度 ("4n" 型没有斜坡起点 ta)
         spec += [("tq",) + _VAL["tq"], ("eq",) + _VAL["eq"]]
     LAYOUT, SPEC = dict(lay, name=name), spec
     NAMES = [s[0] for s in SPEC]
@@ -95,7 +99,7 @@ def node_list(layout=None):
     phi = [(None, "ABS", 0.0)] + [(_S1_KEYS[k], "T%d" % k, 0.0) for k in range(lay["s1"])]   # (角度分量名, 锚点, 参数)
     phi += [("p4", "S1", 1.0), ("p_ign", "B1", 0.0)] + [("p_b1", "B1", f) for f in lay["b1"]] + [("p_end1", "B1", 1.0)]
     phi += [("p_c", "C2", f) for f in lay["c2"]] + [("p_r", "R", 0.0)] + [("p_b2", "B2", f) for f in lay["b2"]] + [("p_f", "B2", 1.0)]
-    return phi, [(_PSI_ANCHORS[k][0], _PSI_ANCHORS[k][1], k) for k in _PSI_SETS[lay["psi"]]]
+    return phi, [(k, _PSI_ANCHORS[k][0], _PSI_ANCHORS[k][1]) for k in _PSI_SETS[lay["psi"]]]   # 偏航节点同序: (分量名, 锚点, 参数)
 
 
 def node_time(anchor, u, tl, x=None):
@@ -114,10 +118,13 @@ def to_program(x):
     phi_nodes, psi_nodes = node_list()
     phi = tuple((( "ABS", node_time(a, u, None, x)) if a[0] == "T" else (a, u)) + (90.0 if k is None else v[k],)
                 for k, a, u in phi_nodes)                     # 一级自由节点直接给出绝对时刻, 其余挂时序锚点
-    psi = tuple((a, u, v[k]) for a, u, k in psi_nodes) or None
-    thr1 = [("ABS", v["ta"], 1.0), ("ABS", TB, v["eb"])]
-    if LAYOUT.get("tq"):                                   # 最大动压段降推, 之后回到满推
-        thr1 = [("ABS", v["tq"] - TQ_HALF, 1.0), ("ABS", v["tq"], v["eq"]), ("ABS", v["tq"] + TQ_HALF, 1.0)] + thr1
+    psi = tuple((a, u, v[k]) for k, a, u in psi_nodes) or None
+    dip = ([("ABS", v["tq"] - TQ_HALF, 1.0), ("ABS", v["tq"], v["eq"]), ("ABS", v["tq"] + TQ_HALF, 1.0)]
+           if LAYOUT.get("tq") else [])                    # 最大动压段降推 (跨声速 / 最大动压段), 之后回到满推
+    if LAYOUT.get("tq") == "4n":                           # 4 节点型: 降推结束的时刻就是斜坡起点
+        thr1 = dip + [("ABS", TB, v["eb"])]
+    else:
+        thr1 = dip + ([("ABS", v["ta"], 1.0)] if "ta" in v else []) + [("ABS", TB, v["eb"])]
     return Program(phi=phi, tb1=v["tb1"], tcoast=v["tcoast"], psi=psi, thr1=tuple(thr1), thr2=None)
 
 
@@ -143,7 +150,7 @@ def fit_values(x, tl, target_phi, target_psi=None, windows=None, step=0.25):
                 j = min(max(j, 0), len(times) - 2)
                 if times[j + 1] - times[j] < 1e-9:
                     continue
-                w = (t - times[j]) / (times[j + 1] - times[j])
+                w = min(1.0, max(0.0, (t - times[j]) / (times[j + 1] - times[j])))   # 首末节点之外取端点值 (与分段线性的延拓一致)
                 row = np.zeros(len(known))
                 for name, frac in ((nodes[j][0], 1.0 - w), (nodes[j + 1][0], w)):
                     if name is not None:
@@ -155,6 +162,22 @@ def fit_values(x, tl, target_phi, target_psi=None, windows=None, step=0.25):
         vals = np.linalg.lstsq(A, b, rcond=None)[0]
         for name, val in zip(known, vals):
             x[INDEX[name]] = float(val)
+    return x
+
+
+FLIP_KEYS = ("y_r", "y_f")                                # 二次点火及其后的偏航节点
+
+
+def flip_yaw(x):
+    """程序角参考系越过 90 度航程后的处理.
+
+    式 (4-11) 的参考方向 q 是瞄准方向 e_A0 在当地水平面的投影; 飞行器沿瞄准方向飞过 90 度航程后, q 反向.
+    要保持推力方向不变, 二次点火起的偏航节点须加 180 度 (滑行段无推力, 中间的线性过渡不影响弹道).
+    """
+    x = np.array(x, float)
+    for k in FLIP_KEYS:
+        if k in INDEX:
+            x[INDEX[k]] += 180.0
     return x
 
 
@@ -221,4 +244,4 @@ def _unique(pts):
     return [p[0] for p in out], [p[1] for p in out]
 
 
-use_layout("P9Y3")
+use_layout("P8Y2")

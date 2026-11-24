@@ -360,8 +360,11 @@ def read_numeric(path, header, rep, name, allow_extra=False):
     return tab, rows[0]
 
 
-def effective_nodes(t, v, tol=1e-9):
-    """分段线性折线的有效节点数 (与相邻点共线、删去不改变函数的点不计; 整列为 0 记 0)."""
+def effective_nodes(t, v, tol=2e-5):
+    """分段线性折线的有效节点数 (与相邻点共线、删去不改变函数的点不计; 整列为 0 记 0).
+
+    tol 取 2e-5: 程序表给 6 位小数, 插值点的舍入偏差约 1e-6 量级, 应判为共线.
+    """
     t, v = np.asarray(t, float), np.asarray(v, float)
     if np.all(v == 0.0):
         return 0

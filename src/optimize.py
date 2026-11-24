@@ -38,6 +38,10 @@ MAX_TIGHTEN_STEPS = 4          # 过程约束限值从 "起点可行" 收紧到�
 # 回退量: 最后把各内缩限值再收紧这个比例做一轮短迭代, 使求解器的数值残差和粗细步长之间的峰值估计残差
 # (动压 ~1e-5, 跨声速攻角 ~1e-3) 都落在内缩限值以内
 BACKOFF = dict(q=2e-4, alp=2e-4, alp_tr=1.5e-3, rate=1e-3, nx1=2e-4, nx2=1e-3, ny=1e-3)
+RADIUS = 0.3          # 信赖域初始半径: 外层变量一轮最多走多少 (归一化单位, 约合点火时长 3 s / 程序角 3 度)
+RADIUS_MAX = 2.5      # 信赖域半径上限 (再大就不构成限制: 各分量的取值范围一般为 3 ~ 4 个归一化单位)
+EPOCH_ITER, EPOCH_MAX = 6, 60     # 每轮 SLSQP 的迭代上限: 初始值与上限 (没碰到信赖域边界时逐轮加倍)
+LOST_ITER = 5         # 连续多少次迭代内层配平都失败就放弃本轮, 退回迭代历史里最好的可行点
 
 
 def residuals(endpoint, target):
@@ -134,10 +138,12 @@ class Problem:
                 (ineq[1::2] - ineq[2::2]).T / den * self.scale[idx])
 
 
-def trim(ev, x, names=("mpl", "az", "tcoast", "p_end1"), dt=0.1, dt_coast=0.1, tol=1e-3, max_iter=15, target=None):
+def trim(ev, x, names=("mpl", "az", "tcoast", "p_end1"), dt=0.1, dt_coast=0.1, tol=1e-3, max_iter=15, target=None,
+         trace=None):
     """内层配平 (带 LM 阻尼的牛顿法): 只动 names 指出的 4 个设计分量 (不越界), 把四项终端残差压到 tol 以内.
 
     雅可比为中心差分, 在同一批并行评估里算完. 返回 (x, 最大残差, 迭代次数).
+    trace 传入列表时, 每次试探步都记一笔 (试探点, 残差, 阻尼系数), 供诊断配平为什么发散.
     """
     x = np.asarray(x, float)
     tgt = dict(TARGET if target is None else target)
@@ -176,6 +182,8 @@ def trim(ev, x, names=("mpl", "az", "tcoast", "p_end1"), dt=0.1, dt_coast=0.1, t
             dz = -np.linalg.solve(a + mu * np.diag(np.diag(a)) + 1e-12 * np.eye(len(idx)), g)
             z_new = np.clip(z + dz * sc, lo, hi)
             r_new = resid_batch([z_new])[0]
+            if trace is not None:
+                trace.append((z.copy(), r.copy(), z_new.copy(), r_new.copy(), mu, jac_cond(js)))
             if np.max(np.abs(r_new)) < np.max(np.abs(r)):
                 mu = max(mu / 3.0, 1e-9)
                 break
@@ -190,6 +198,12 @@ def trim(ev, x, names=("mpl", "az", "tcoast", "p_end1"), dt=0.1, dt_coast=0.1, t
     x = x.copy()
     x[idx] = best[1]
     return x, best[0], k + 1
+
+
+def jac_cond(js):
+    """残差雅可比按列尺度归一后的条件数 (诊断用)."""
+    j = js / np.maximum(np.linalg.norm(js, axis=0), 1e-300)
+    return float(np.linalg.cond(j))
 
 
 def choose_trim(ev, x, fixed=(), dt=0.5, dt_coast=5.0, pool=TRIM_POOL):
@@ -222,6 +236,7 @@ class ReducedProblem:
     """外层问题: 自变量 z 是除配平分量以外的自由设计分量 (归一化), 终端等式由内层配平吸收.
 
     eval(z) 先配平再评估; jac(z) 在配平后的点上对全部自由分量做一批差分, 再用隐函数定理折算到 z.
+    相同的 z 只评估一次 (缓存), 所以配平分量取最近一次配平结果作热启动不影响可复现性: 求解路径确定.
     """
 
     def __init__(self, evaluator, fixed=(), tight=None, dt=0.5, dt_coast=5.0, trim_names=("mpl", "az", "tcoast", "p_end1")):
@@ -248,13 +263,13 @@ class ReducedProblem:
         key = tuple(np.round(z, 10))
         if key not in self.cache:
             x = self.full(z, x_ref)
-            if self.x_last is not None:              # 配平分量从上一次的配平结果出发
+            if self.x_last is not None:                  # 配平分量从上一次的配平结果出发
                 x[self.w_idx] = self.x_last[self.w_idx]
             x, res, _ = trim(self.ev, x, names=self.trim_names, dt=self.prob.dt,
-                             dt_coast=self.prob.dt_coast, tol=1e-5, max_iter=8)     # 收敛足够紧, 目标才光滑
+                             dt_coast=self.prob.dt_coast, tol=1e-5, max_iter=8)         # 收敛足够紧, 目标才光滑
             self.x_last = x
             f, eq, g = self.prob.at(x)
-            self.cache[key] = (f + 100.0 * max(0.0, res - 1e-4), g, x, res)   # 配平不到位时加罚
+            self.cache[key] = (f + 100.0 * max(0.0, res - 1e-4), g, x, res)           # 配平不到位时加罚
         return self.cache[key]
 
     def jac(self, z, x_ref):
@@ -268,47 +283,72 @@ class ReducedProblem:
 
 
 class _Stagnant(Exception):
-    """载荷连续若干轮不再变化且可行: 提前结束 SLSQP."""
+    """提前结束 SLSQP 的两种情形: 载荷停滞 (可行且不再变化) / 内层配平连续失败 (迭代点已无意义)."""
 
 
 def solve_reduced(rp, x0, maxiter=150, ftol=1e-10, verbose=False, label="", stall=10, stall_tol=0.15):
-    """在降维问题上从 x0 出发做一次 SLSQP. 返回 (x, 诊断字典).
+    """在降维问题上从 x0 出发做外层优化. 返回 (x, 诊断字典).
 
+    SLSQP 分轮调用: 每一轮的变量界是以最近一个好点为中心的信赖域 (每个外层变量最多走 RADIUS), 轮末把中心挪到
+    最后一个好点再来一轮. SLSQP 对变量界是严格满足的, 迭代点因此不会一步跨到内层配平失效的区域; 某一轮没有碰到
+    信赖域边界, 说明步长不是瓶颈, 下一轮把半径和轮长加倍 (SLSQP 自己的线搜索在后期能起作用).
     载荷连续 stall 轮的极差小于 stall_tol (kg) 且过程约束越界不超过 0.1% 时提前结束:
     SLSQP 在最优点附近只是在一个很窄的范围内来回振荡 (实测 ±0.06 kg), 跑满迭代上限不会更好.
+    内层配平连续 LOST_ITER 轮失败时也提前结束 (终点不是可行点, 由调用方从迭代历史里取最好的可行点).
     """
     x0 = np.asarray(x0, float)
     t0 = time.perf_counter()
-    hist, last_z = [], [None]
+    hist = []
     keep = set(np.where(rp.prob.free)[0][rp.z_pos].tolist())          # 外层变量在完整设计向量里的位置
-    bounds = [(b[0] / sc, b[1] / sc) for k, (b, sc) in enumerate(zip(design.bounds(), rp.prob.scale)) if k in keep]
-    it = {"k": 0}
+    box = [(b[0] / sc, b[1] / sc) for k, (b, sc) in enumerate(zip(design.bounds(), rp.prob.scale)) if k in keep]
+    lo0, hi0 = np.array([b[0] for b in box]), np.array([b[1] for b in box])
+    state = dict(k=0, lost=0, stopped="", z=np.clip(rp.prob.reduce(x0)[rp.z_pos], lo0, hi0))     # 起点先夹进变量界
+    z_start = state["z"].copy()
 
     def cb(z):
-        it["k"] += 1
-        last_z[0] = np.array(z, float)
+        state["k"] += 1
         f, g, x, res = rp.eval(z, x0)
-        hist.append([it["k"], x[0], min(g), res, x.tolist()])
-        if verbose and (it["k"] % 10 == 0 or it["k"] == 1):
-            print("  [%s] it=%3d 载荷=%9.3f 最小裕度=%+.4f 配平残差=%.1e 累计 %.0fs" % (
-                label, it["k"], x[0], min(g), res, time.perf_counter() - t0), flush=True)
+        hist.append([state["k"], x[0], min(g), res, x.tolist()])
+        if verbose and (state["k"] % 10 == 0 or state["k"] == 1 or verbose > 1):
+            print("  [%s] it=%3d 载荷=%9.3f 最小裕度=%+.4f 配平残差=%.1e 距起点=%.3f 累计 %.0fs" % (
+                label, state["k"], x[0], min(g), res, float(np.max(np.abs(z - z_start))), time.perf_counter() - t0), flush=True)
+        if res >= 1e-2:                              # 配平失败的迭代点不作为下一轮的中心
+            state["lost"] += 1
+            if state["lost"] >= LOST_ITER:
+                state["stopped"] = "配平连续失败"
+                raise _Stagnant
+            return
+        state["lost"], state["z"] = 0, np.array(z, float)
         if len(hist) >= stall:
             recent = hist[-stall:]
             if (max(r[1] for r in recent) - min(r[1] for r in recent) < stall_tol
                     and min(r[2] for r in recent) > -1e-3 and max(r[3] for r in recent) < 1e-2):
+                state["stopped"] = "载荷停滞"
                 raise _Stagnant
 
+    radius, epoch = RADIUS, EPOCH_ITER
+    message, success, calls = "迭代上限", False, 0
     try:
-        r = minimize(lambda z: rp.eval(z, x0)[0], rp.prob.reduce(x0)[rp.z_pos], jac=lambda z: rp.jac(z, x0)[0],
-                     bounds=bounds, method="SLSQP",
-                     constraints=[dict(type="ineq", fun=lambda z: rp.eval(z, x0)[1], jac=lambda z: rp.jac(z, x0)[1])],
-                     options=dict(maxiter=maxiter, ftol=ftol), callback=cb)
-        z_end, message, success = np.array(r.x, float), str(r.message), bool(r.success)
+        while state["k"] < maxiter:
+            center = np.clip(state["z"], lo0, hi0)
+            bounds = [(max(lo, c - radius), min(hi, c + radius)) for (lo, hi), c in zip(box, center)]
+            k0 = state["k"]
+            r = minimize(lambda z: rp.eval(z, x0)[0], center, jac=lambda z: rp.jac(z, x0)[0],
+                         bounds=bounds, method="SLSQP",
+                         constraints=[dict(type="ineq", fun=lambda z: rp.eval(z, x0)[1], jac=lambda z: rp.jac(z, x0)[1])],
+                         options=dict(maxiter=min(epoch, maxiter - state["k"]), ftol=ftol), callback=cb)
+            calls += 1
+            message, success = str(r.message), bool(r.success)
+            if state["k"] == k0 or np.max(np.abs(state["z"] - center)) < 1e-12:   # 这一轮没有产生新的好点
+                break
+            at_edge = any(abs(state["z"][i] - lo) < 1e-6 or abs(state["z"][i] - hi) < 1e-6 for i, (lo, hi) in enumerate(bounds))
+            if not at_edge:                          # 没碰到信赖域边界: 步长不是瓶颈, 放宽
+                radius, epoch = min(radius * 2.0, RADIUS_MAX), min(epoch * 2, EPOCH_MAX)
     except _Stagnant:
-        z_end, message, success = last_z[0], "载荷停滞, 提前结束", True
-    x = rp.eval(z_end, x0)[2]
-    f, g, _, res = rp.eval(z_end, x0)
-    info = dict(success=success, message=message, nit=len(hist), seconds=time.perf_counter() - t0,
+        message, success = state["stopped"] + ", 提前结束", state["stopped"] == "载荷停滞"
+    x = rp.eval(state["z"], x0)[2]
+    f, g, _, res = rp.eval(state["z"], x0)
+    info = dict(success=success, message=message, nit=len(hist), seconds=time.perf_counter() - t0, calls=calls,
                 payload=float(x[0]), min_ineq=float(min(g)), trim_res=float(res), hist=hist)
     return x, info
 
@@ -343,21 +383,36 @@ def violation(ev, x, tight=None, fixed=(), dt=0.5, dt_coast=5.0):
     return float(max(0.0, -min(prob.margins(d["segs"], x, d["tl"])))), d
 
 
-def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=BACKOFF, backoff_iter=40, verbose=False, label="",
+def _best_iterate(ev, info, tight, fixed, dt, dt_coast, look=25):
+    """某一阶段迭代历史里满足给定限值的载荷最大的迭代点 (没有则返回 None)."""
+    for row in sorted(info["hist"], key=lambda r: -r[1])[:look]:
+        if row[3] < 1e-2 and violation(ev, np.array(row[4]), tight=tight, fixed=fixed, dt=dt, dt_coast=dt_coast)[0] <= 1e-6:
+            return np.array(row[4])
+    return None
+
+
+def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=BACKOFF, backoff_iter=30, verbose=False, label="",
           trim_names=None):
     """求解一个设计点: 选配平分量 -> 牛顿配平 -> 过程约束限值逐级收紧的外层 SLSQP -> 回退 -> 终态配平.
 
-    每一级都从上一级的解出发; 某一级终点不可行时退回该级迭代历史里最好的可行点.
-    回退: 最后把限值再收紧 backoff 做一轮短迭代, 使数值残差 (1e-5 量级) 也落在内缩限值以内.
+    每一级都从上一级的解出发; 起点配平失败 (残差远大于收敛阈值) 时直接返回, 不做外层优化 (调用方据此缩短延续步长).
+    回退: 最后把限值再收紧 backoff 做一轮短迭代, 使数值残差 (1e-5 量级) 也落在内缩限值以内; 回退的终点不满足
+    回退限值时, 在回退阶段 (其次主阶段) 的迭代历史里取满足限值的载荷最大的迭代点.
     返回 (x, 汇总字典: 配平分量及其条件数, 各阶段记录, 评估摘要).
     """
-    x = np.asarray(x0, float)
+    lo, hi = np.array(design.bounds()).T
+    x = np.clip(np.asarray(x0, float), lo, hi)             # 起点先夹进变量界
+    cond = float("nan")
     if trim_names is None:
         trim_names, cond = choose_trim(ev, x, fixed, dt, dt_coast)
         if verbose:
             print("  [%s] 配平分量 %s, 雅可比条件数 %.1f" % (label, trim_names, cond), flush=True)
     x, res0, _ = trim(ev, x, names=trim_names, dt=dt, dt_coast=dt_coast)
     log = []
+    tight_b = {k: v * (1.0 - backoff[k]) for k, v in TIGHT.items()} if backoff else TIGHT
+    if res0 > 1.0:                                   # 起点配平失败: 外层优化没有意义
+        return x, dict(trim_names=list(trim_names), trim_cond=cond, stages=log, trim_res0=res0, trim_res1=res0,
+                       violation=BIG, digest=ev.run([x], dt=dt, dt_coast=dt_coast)[0], failed_start=True)
 
     def run(fac, maxiter_i, x_start, name):
         """fac 为限值放大倍数 (标量) 或各分量的回退比例 (字典)."""
@@ -365,31 +420,165 @@ def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=BACKOFF, 
         rp = ReducedProblem(ev, fixed=fixed, tight=tight, dt=dt, dt_coast=dt_coast, trim_names=trim_names)
         x_out, info = solve_reduced(rp, x_start, maxiter=maxiter_i, verbose=verbose, label="%s %s" % (label, name))
         log.append(dict(stage=name, factor=(fac if np.isscalar(fac) else float(np.mean(list(fac.values())))),
-                        success=info["success"], message=info["message"], nit=info["nit"],
+                        success=info["success"], message=info["message"], nit=info["nit"], calls=info["calls"],
                         seconds=info["seconds"], payload=info["payload"], min_ineq=info["min_ineq"], trim_res=info["trim_res"]))
         if verbose:
             print("  [%s %s] 载荷=%.3f nit=%d %.1fs 终点: 配平残差 %.1e 最小裕度 %+.5f  %s" % (
                 label, name, info["payload"], info["nit"], info["seconds"], info["trim_res"], info["min_ineq"],
                 info["message"][:40]), flush=True)
         feas = _best_feasible(info)
-        return x_out, (feas if feas is not None and (info["trim_res"] > 1e-2 or info["min_ineq"] < -2e-3) else None)
+        return x_out, info, (feas if feas is not None and (info["trim_res"] > 1e-2 or info["min_ineq"] < -2e-3) else None)
 
+    info_main = None
     for fac in stage_factors(ev.run([x], dt=dt, dt_coast=dt_coast)[0]):
-        x_new, feas = run(fac, maxiter, x, "限值x%.3f" % fac)
+        x_new, info_main, feas = run(fac, maxiter, x, "限值x%.3f" % fac)
         x = feas if feas is not None else x_new
     if backoff:
-        x_b, _ = run(backoff, backoff_iter, x, "回退")
-        tight_b = {k: v * (1.0 - backoff[k]) for k, v in TIGHT.items()}
+        x_b, info_b, _ = run(backoff, backoff_iter, x, "回退")
         if violation(ev, x_b, tight=tight_b, fixed=fixed, dt=dt, dt_coast=dt_coast)[0] <= 1e-6:
-            x = x_b                                   # 回退结果满足回退限值: 采用
-        else:                                         # 回退没成功: 按内缩限值下的越界量择优, 其次载荷大者
-            cands = [x, x_b]
+            x = x_b                               # 回退结果满足回退限值: 采用
+        else:                                     # 回退没成功: 取迭代历史里满足限值的最好点, 再按越界量 / 载荷择优
+            pick = None
+            for info, lim in ((info_b, tight_b), (info_b, TIGHT), (info_main, TIGHT)):
+                if info is not None:
+                    pick = _best_iterate(ev, info, lim, fixed, dt, dt_coast)
+                    if pick is not None:
+                        break
+            cands = [x, x_b] + ([pick] if pick is not None else [])
             scored = [(violation(ev, c, fixed=fixed, dt=dt, dt_coast=dt_coast)[0], -float(c[0]), k) for k, c in enumerate(cands)]
             x = cands[min(scored)[2]]
     x, res1, _ = trim(ev, x, names=trim_names, dt=dt, dt_coast=dt_coast)
-    v_end, d_end = violation(ev, x, tight=tight_b if backoff else None, fixed=fixed, dt=dt, dt_coast=dt_coast)
+    v_end, d_end = violation(ev, x, tight=tight_b, fixed=fixed, dt=dt, dt_coast=dt_coast)
     return x, dict(trim_names=list(trim_names), trim_cond=cond, stages=log, trim_res0=res0, trim_res1=res1,
                    violation=v_end, digest=d_end)
+
+
+def residuals_of(digests, target=None):
+    """一批评估摘要 -> 终端残差矩阵 (P, 4); 不完整的弹道记大数."""
+    target = TARGET if target is None else target
+    return np.array([residuals(d["endpoint"], target) if d.get("ok") else np.full(N_EQ, 1e3) for d in digests])
+
+
+def batch_trim(ev, X, names, dt=0.5, dt_coast=5.0, tol=1e-4, max_iter=6, target=None):
+    """对一批设计向量 (P × N) 同时做阻尼牛顿配平 (算法同 trim, 整批一起评估). 返回 (配平后的 X, 最大残差 (P,))."""
+    X = np.array(X, float)
+    idx = np.array([design.INDEX[n] for n in names])
+    k = len(idx)
+    h = np.array([design.SPEC[i][3] for i in idx]) * 5.0
+    lo = np.array([design.SPEC[i][1] for i in idx])
+    hi = np.array([design.SPEC[i][2] for i in idx])
+    sc = np.array([design.SCALE[i] for i in idx])
+    z = np.clip(X[:, idx], lo, hi)
+
+    def resid(zz, rows):
+        xs = []
+        for row, zv in zip(rows, zz):
+            x = X[row].copy()
+            x[idx] = zv
+            xs.append(x)
+        return residuals_of(ev.run(xs, dt=dt, dt_coast=dt_coast), target)
+
+    r = resid(z, np.arange(len(X)))
+    best_z, best_r = z.copy(), np.max(np.abs(r), axis=1)
+    mu, stall = np.full(len(X), 1e-3), np.zeros(len(X), int)
+    for _ in range(max_iter):
+        cur = np.max(np.abs(r), axis=1)
+        act = np.where((cur > tol) & (stall < 2))[0]             # 已收敛、或连续两轮没有明显下降的个体退出
+        if not len(act):
+            break
+        zz = np.repeat(z[act], 2 * k, axis=0)                          # 每个待配平个体 2k 个中心差分扰动
+        jj = np.tile(np.repeat(np.arange(k), 2), len(act))
+        zz[np.arange(len(zz)), jj] += np.tile([1.0, -1.0], k * len(act)) * h[jj]
+        dev = resid(zz, np.repeat(act, 2 * k)).reshape(len(act), k, 2, 4)
+        jac = ((dev[:, :, 0, :] - dev[:, :, 1, :]) / (2.0 * h)[None, :, None]).transpose(0, 2, 1) * sc[None, None, :]
+        ra = r[act]
+        jtj = jac.transpose(0, 2, 1) @ jac
+        a = jtj + np.einsum("pi,ij->pij", mu[act][:, None] * np.diagonal(jtj, axis1=1, axis2=2) + 1e-12, np.eye(k))
+        dz = np.linalg.solve(a, -(jac.transpose(0, 2, 1) @ ra[:, :, None]))[:, :, 0]
+        lam = np.ones(len(act))
+        for _try in range(5):                                            # 阻尼: 最大残差下降才接受, 否则步长减半
+            zt = np.clip(z[act] + lam[:, None] * dz * sc, lo, hi)
+            rt = resid(zt, act)
+            better = np.max(np.abs(rt), axis=1) < np.max(np.abs(ra), axis=1)
+            z[act[better]], r[act[better]] = zt[better], rt[better]
+            act, ra, dz, lam = act[~better], ra[~better], dz[~better], lam[~better] * 0.5
+            if not len(act):
+                break
+        new = np.max(np.abs(r), axis=1)
+        stall = np.where(new > 0.99 * cur, stall + 1, 0)
+        cur = new
+        mu = np.where(cur <= best_r, np.maximum(mu / 3.0, 1e-9), np.minimum(mu * 10.0, 1e8))
+        upd = cur < best_r
+        best_z[upd], best_r[upd] = z[upd], cur[upd]
+    out = X.copy()
+    out[:, idx] = best_z
+    return out, best_r
+
+
+def differential_evolution(ev, x0, fixed=(), pop=30, gens=40, seed=42, verbose=False, trim_names=None):
+    """差分进化交叉验证: 在 "内层配平 + 罚函数" 的适应度上做无梯度全局搜索, 检查延续求解得到的解是不是更好的弹道族.
+
+    适应度 = -载荷/1000 + 100 * max(0, 配平残差 - 1e-3) + 10 * 越界裕度之和, 种群可以穿过不可行区.
+    每一代的配平对整个种群批量进行. 随机种子固定, 结果可复现. 返回字典 (最优个体在细步长上重新配平并评估).
+    """
+    x0 = np.array(x0, float)
+    if trim_names is None:                              # 缺省与单点求解一致: 按雅可比条件数自动选
+        trim_names, cond = choose_trim(ev, x0, fixed)
+    else:
+        trim_names, cond = tuple(trim_names), float("nan")
+    prob = Problem(ev, fixed=fixed, tight=TIGHT)
+    outer = np.array([k for k in np.where(prob.free)[0] if design.NAMES[k] not in trim_names])
+    lo = np.array([design.SPEC[i][1] for i in outer])
+    hi = np.array([design.SPEC[i][2] for i in outer])
+    z0 = x0[outer].copy()
+
+    def fitness_pop(z):
+        xx = np.tile(x0, (len(z), 1))
+        xx[:, outer] = z
+        xt, res = batch_trim(ev, xx, trim_names)
+        d = ev.run([xt[i] for i in range(len(z))], dt=prob.dt, dt_coast=prob.dt_coast)
+        return np.array([50.0 if not d[i].get("ok") else (
+            -d[i]["payload"] / 1000.0 + 100.0 * max(0.0, res[i] - 1e-3)
+            + 10.0 * float(np.sum(np.maximum(0.0, -prob.margins(d[i]["segs"], xt[i], d[i]["tl"]))))) for i in range(len(z))]), xt
+
+    t0 = time.perf_counter()
+    rng = np.random.default_rng(seed)
+    p = np.empty((pop, len(outer)))                                     # 六成起点附近 (0.05 倍量程), 四分之一中等 (0.15 倍), 其余全域
+    for k in range(pop):
+        if k % 5 < 3:
+            p[k] = z0 + rng.normal(0.0, 0.05, len(z0)) * (hi - lo)
+        elif k % 20 < 18:
+            p[k] = z0 + rng.normal(0.0, 0.15, len(z0)) * (hi - lo)
+        else:
+            p[k] = rng.uniform(lo, hi)
+    p = np.clip(p, lo, hi)
+    p[0] = z0
+    f, xt = fitness_pop(p)
+    f0 = float(f[0])
+    hist = []
+    for gen in range(gens):
+        trial = np.empty_like(p)
+        for i in range(pop):
+            a, b, c = rng.choice([j for j in range(pop) if j != i], 3, replace=False)
+            mutant = np.clip(p[a] + rng.uniform(0.5, 1.0) * (p[b] - p[c]), lo, hi)
+            mask = rng.random(len(outer)) < 0.9
+            mask[rng.integers(len(outer))] = True
+            trial[i] = np.where(mask, mutant, p[i])
+        ft, xtt = fitness_pop(trial)
+        better = ft <= f
+        p[better], f[better], xt[better] = trial[better], ft[better], xtt[better]
+        hist.append([gen + 1, float(f.min()), float(np.median(f)), int(np.sum(f < 0.0))])
+        if verbose and (gen % 5 == 4 or gen == 0):
+            print("  [差分进化]     第 %2d 代: 最优适应度 %.4f 中位 %.2f, 可行且配平收敛的个体 %d/%d, 累计 %.0fs" % (
+                gen + 1, f.min(), np.median(f), int(np.sum(f < 0.0)), pop, time.perf_counter() - t0), flush=True)
+    k = int(np.argmin(f))
+    x, d = polish(ev, xt[k], trim_names, dt=0.1)
+    from .evaluate import check
+    ok, dev, viol = check(d)
+    return dict(payload_fine=float(x[0]), feasible=bool(ok), violations=viol, seed_payload=float(x0[0]), seed_fitness=f0,
+                best_fitness=float(f[k]), pop=pop, gens=gens, seconds=time.perf_counter() - t0, seed=seed,
+                vector={n: float(x[i]) for n, i in design.INDEX.items()}, trim_names=list(trim_names), trim_cond=cond,
+                met=d.get("met"), tl=d.get("tl"), hist=hist)
 
 
 def polish(ev, x, trim_names, dt=0.1, target=None):

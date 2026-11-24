@@ -1,0 +1,88 @@
+  [tb1_166.19   ] 载荷  8738.148 可行 tb1=166.190 滑行= 367.50 t_f=  736.56 二次点火航程角=26.77 活跃=qmax+alp_max+alp_tr+nx1      15s
+  [tb1_178.00   ] 载荷  9109.081 可行 tb1=178.000 滑行= 467.76 t_f=  836.71 二次点火航程角=34.82 活跃=qmax+alp_max+alp_tr+nx1      5s
+  [tb1_186.00   ] 载荷  9423.211 可行 tb1=186.000 滑行= 610.18 t_f=  979.02 二次点火航程角=45.48 活跃=qmax+alp_max+alp_tr+nx1      6s
+  [tb1_191.00   ] 载荷  9671.640 可行 tb1=191.000 滑行= 803.29 t_f= 1172.04 二次点火航程角=59.26 活跃=qmax+alp_max+alp_tr+nx1      12s
+  [tb1_193.50   ] 载荷  9823.386 可行 tb1=193.500 滑行= 998.15 t_f= 1366.85 二次点火航程角=72.81 活跃=qmax+alp_max+alp_tr+nx1      14s
+  [tb1_194.50   ] 载荷  9891.558 可行 tb1=194.500 滑行=1122.76 t_f= 1491.43 二次点火航程角=81.37 活跃=qmax+alp_tr+nx1              12s
+  [tb1_195.00   ] 载荷  9928.155 可行 tb1=195.000 滑行=1202.50 t_f= 1571.16 二次点火航程角=86.82 活跃=qmax+alp_tr+nx1              18s
+  [tb1_195.10   ] 载荷  9935.741 可行 tb1=195.100 滑行=1220.17 t_f= 1588.83 二次点火航程角=88.03 活跃=qmax+alp_tr+nx1              18s
+  [tb1_195.20   ] 载荷  9943.419 可行 tb1=195.200 滑行=1238.88 t_f= 1607.53 二次点火航程角=89.30 活跃=qmax+alp_tr+nx1              9s
+  [peak_free    ] 载荷  9940.506 可行 tb1=195.231 滑行=1215.23 t_f= 1583.90 二次点火航程角=87.82 活跃=qmax+nx1                     28s
+  [tcoast_1100.00] 载荷  9896.653 可行 tb1=194.761 滑行=1100.00 t_f= 1468.68 二次点火航程角=80.21 活跃=qmax+alp_tr+nx1              43s
+  [tcoast_900.00] 载荷  9780.188 可行 tb1=193.141 滑行= 900.00 t_f= 1268.72 二次点火航程角=66.54 活跃=qmax+alp_max+alp_tr+nx1      44s
+  [tcoast_700.00] 载荷  9599.061 可行 tb1=190.175 滑行= 700.00 t_f= 1068.78 二次点火航程角=52.66 活跃=qmax+alp_max+alp_tr+nx1      40s
+  [tcoast_500.00] 载荷  9284.010 可行 tb1=183.868 滑行= 500.00 t_f=  868.89 二次点火航程角=38.40 活跃=qmax+alp_max+nx1             37s
+  [tcoast_352.13] 载荷  8850.137 可行 tb1=172.861 滑行= 352.13 t_f=  721.17 二次点火航程角=27.32 活跃=qmax+alp_max+alp_tr+nx1      41s
+  [tcoast_250.00] 载荷  8122.900 不可行:qmax,alp_max,nx1,dh,dv,dgamma tb1=151.307 滑行= 250.00 t_f=  619.04 二次点火航程角=  nan 活跃=qmax+alp_max+alp_tr+nx1      3s
+  [tcoast_301.06] 载荷  8613.309 可行 tb1=165.733 滑行= 301.06 t_f=  670.18 二次点火航程角=23.28 活跃=qmax+alp_max+alp_tr+nx1      35s
+  [tcoast_250.00] 载荷  8286.714 可行 tb1=154.794 滑行= 250.00 t_f=  619.21 二次点火航程角=19.03 活跃=qmax+alp_max+alp_tr+nx1      42s
+  [tcoast_160.00] 载荷  7552.694 不可行:qmax,alp_max,nx1,dh,dv,dgamma,dinc tb1=158.169 滑行= 160.00 t_f=  529.21 二次点火航程角=  nan 活跃=qmax+alp_max+nx1             4s
+  [tcoast_205.00] 载荷  7850.682 可行 tb1=138.339 滑行= 205.00 t_f=  574.34 二次点火航程角=14.93 活跃=qmax+alp_max+alp_tr+nx1      48s
+  [tcoast_160.00] 载荷  7055.989 可行 tb1=109.017 滑行= 160.00 t_f=  531.18 二次点火航程角=10.32 活跃=qmax+alp_max+alp_tr+nx1      48s
+  [tcoast_90.00 ] 载荷  5029.034 不可行:alp_max tb1=73.281 滑行=  90.00 t_f=  473.64 二次点火航程角=  nan 活跃=alp_max                      38s
+  [tcoast_125.00] 载荷  5352.397 不可行:alp_max tb1=74.975 滑行= 125.00 t_f=  519.45 二次点火航程角=  nan 活跃=alp_max+alp_tr               61s
+  [tcoast_142.50] 载荷  6508.746 可行 tb1=96.612 滑行= 142.50 t_f=  522.97 二次点火航程角= 8.76 活跃=alp_max+alp_tr               37s
+  [tcoast_90.00 ] 载荷  5199.990 不可行:alp_max tb1=84.805 滑行=  90.00 t_f=  479.03 二次点火航程角=  nan 活跃=alp_max                      28s
+  [tcoast_116.25] 载荷  4530.825 不可行:alp_max tb1=62.503 滑行= 116.25 t_f=  519.33 二次点火航程角=  nan 活跃=alp_max                      64s
+  [tcoast_129.38] 载荷  6361.442 不可行:alp_max,alp_tr tb1=92.865 滑行= 129.38 t_f=  507.60 二次点火航程角=  nan 活跃=alp_max+alp_tr               18s
+  [tcoast_135.94] 载荷  6204.784 可行 tb1=91.787 滑行= 135.94 t_f=  521.02 二次点火航程角= 8.14 活跃=alp_max+alp_tr               29s
+  [tcoast_40.00 ] 载荷  4676.741 不可行:alp_max,dh,dv,dgamma,dinc tb1=91.787 滑行=  40.00 t_f=  425.08 二次点火航程角=  nan 活跃=alp_max                      1s
+  [tcoast_87.97 ] 载荷  3951.179 不可行:alp_max tb1=72.042 滑行=  87.97 t_f=  500.22 二次点火航程角=  nan 活跃=alp_max                      52s
+  [tcoast_111.95] 载荷  4995.484 不可行:alp_max tb1=66.084 滑行= 111.95 t_f=  505.65 二次点火航程角=  nan 活跃=alp_max                      46s
+  [tcoast_123.95] 载荷  5271.433 可行 tb1=80.442 滑行= 123.95 t_f=  523.26 二次点火航程角= 6.76 活跃=alp_max+alp_tr               63s
+  [tcoast_40.00 ] 载荷  4507.814 不可行:alp_max,dh,dv,dgamma tb1=80.442 滑行=  40.00 t_f=  439.31 二次点火航程角=  nan 活跃=alp_max                      3s
+  [tcoast_81.97 ] 载荷  3633.593 不可行:alp_max tb1=77.701 滑行=  81.97 t_f=  499.73 二次点火航程角=  nan 活跃=alp_max                      64s
+  [tcoast_102.96] 载荷  4756.164 不可行:alp_max tb1=72.951 滑行= 102.96 t_f=  504.89 二次点火航程角=  nan 活跃=alp_max                      40s
+  [tcoast_113.45] 载荷  3975.352 不可行:alp_max,alp_tr tb1=75.405 滑行= 113.45 t_f=  532.13 二次点火航程角=  nan 活跃=alp_max+alp_tr               63s
+  [tcoast_118.70] 载荷  4371.009 不可行:alp_max,alp_tr tb1=72.620 滑行= 118.70 t_f=  529.91 二次点火航程角=  nan 活跃=alp_max+alp_tr               50s
+  [tcoast_1400.00] 载荷 10770.092 不可行:alp_max,alp_rate,dh,dv,dgamma,dinc tb1=199.000 滑行=1400.00 t_f= 1768.66 二次点火航程角=  nan 活跃=qmax+alp_max+alp_rate        3s
+  [tcoast_1319.44] 载荷 10808.164 不可行:alp_max,alp_rate,dh,dv,dgamma,dinc tb1=199.000 滑行=1319.44 t_f= 1688.09 二次点火航程角=  nan 活跃=qmax+alp_max+alp_rate        2s
+  [tcoast_1279.16] 载荷 10811.066 不可行:alp_max,alp_rate,dh,dv,dgamma,dinc tb1=199.000 滑行=1279.16 t_f= 1647.81 二次点火航程角=  nan 活跃=qmax+alp_max+alp_rate        3s
+  [tcoast_1259.02] 载荷 10812.403 不可行:alp_max,alp_rate,dh,dv,dgamma,dinc tb1=199.000 滑行=1259.02 t_f= 1627.67 二次点火航程角=  nan 活跃=qmax+alp_max+alp_rate        3s
+  [tcoast_1248.95] 载荷  9992.288 不可行:qmax,alp_max,alp_tr,nx1,alp_rate tb1=195.111 滑行=1248.95 t_f= 1616.70 二次点火航程角=  nan 活跃=qmax+alp_max+alp_tr+nx1+alp_rate 27s
+  [差分进化]     第  1 代: 最优适应度 -9.9434 中位 50.00, 可行且配平收敛的个体 4/30, 累计 20s
+  [差分进化]     第  5 代: 最优适应度 -9.9434 中位 50.00, 可行且配平收敛的个体 5/30, 累计 59s
+  [差分进化]     第 10 代: 最优适应度 -9.9434 中位 36.58, 可行且配平收敛的个体 5/30, 累计 105s
+  [差分进化]     第 15 代: 最优适应度 -9.9434 中位 34.16, 可行且配平收敛的个体 5/30, 累计 146s
+  [差分进化]     第 20 代: 最优适应度 -9.9434 中位 26.25, 可行且配平收敛的个体 6/30, 累计 188s
+  [差分进化]     第 25 代: 最优适应度 -9.9434 中位 8.03, 可行且配平收敛的个体 9/30, 累计 224s
+  [差分进化]     第 30 代: 最优适应度 -9.9434 中位 -0.84, 可行且配平收敛的个体 16/30, 累计 255s
+  [差分进化]     第 35 代: 最优适应度 -9.9434 中位 -4.33, 可行且配平收敛的个体 20/30, 累计 285s
+  [差分进化]     第 40 代: 最优适应度 -9.9434 中位 -5.75, 可行且配平收敛的个体 27/30, 累计 312s
+  [差分进化]     载荷  9943.419 可行 (起点  9943.419), 种群 30, 40 代, 313s
+  [容差估值]     下限角点 490.1 km / 7563.1 m/s     载荷 10227.736 (+284.317) 不可行:alp_max
+  [容差估值]     下限角点 + 倾角 54.505 度             载荷 10249.115 (+305.695) 不可行:alp_max
+  [容差估值]     下限角点 + 倾角 55.495 度             载荷 10206.264 (+262.845) 不可行:alp_max
+  [容差估值]     仅倾角 54.505 度                   载荷  9963.946 (+20.527) 可行
+  [容差估值]     上限角点 509.9 km / 7563.1 m/s     载荷 10107.418 (+163.999) 不可行:alp_max
+Traceback (most recent call last):
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/scripts/run_opt.py", line 26, in <module>
+    main()
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/scripts/run_opt.py", line 19, in main
+    x, cands, best, extra = pipeline.optimize_stage(ev, pack, out, log, de_pop=30 if de else 4, de_gens=40 if de else 1)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/src/pipeline.py", line 252, in optimize_stage
+    figs = candidate_figures(ev, cands, res_dir / "figs" / "candidates")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/src/pipeline.py", line 171, in candidate_figures
+    plots.overview(sim, res, float(x[1]), path, "候选 %s: 载荷 %.1f kg, 滑行 %.1f s, 入轨 %.1f s, 到限约束 %s" % (
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/src/plots.py", line 150, in overview
+    fig.savefig(path)
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/.venv/lib/python3.12/site-packages/matplotlib/figure.py", line 3515, in savefig
+    self.canvas.print_figure(fname, **kwargs)
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/.venv/lib/python3.12/site-packages/matplotlib/backend_bases.py", line 2289, in print_figure
+    result = print_method(
+             ^^^^^^^^^^^^^
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/.venv/lib/python3.12/site-packages/matplotlib/backend_bases.py", line 2146, in <lambda>
+    print_method = functools.wraps(meth)(lambda *args, **kwargs: meth(
+                                                                 ^^^^^
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/.venv/lib/python3.12/site-packages/matplotlib/backends/backend_agg.py", line 537, in print_png
+    self._print_pil(filename_or_obj, "png", pil_kwargs, metadata)
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/.venv/lib/python3.12/site-packages/matplotlib/backends/backend_agg.py", line 486, in _print_pil
+    mpl.image.imsave(
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/.venv/lib/python3.12/site-packages/matplotlib/image.py", line 1729, in imsave
+    image.save(fname, **pil_kwargs)
+  File "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/.venv/lib/python3.12/site-packages/PIL/Image.py", line 2707, in save
+    fp = builtins.open(filename, "w+b")
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: 'results/run_b/figs/candidates/tcoast_135.94.png'

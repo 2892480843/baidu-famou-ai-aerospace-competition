@@ -16,6 +16,7 @@ from . import aero, design, params, simulate
 TIGHT = dict(q=39.8e3, alp_tr=2.9, alp=7.9, nx1=3.98, nx2=11.8, ny=1.9, rate=4.8)
 TARGET = dict(h=500e3, v=7612.6, gamma=0.0, inc=55.0)      # 名义入轨: 500 km 圆轨道, 55 度
 TOL1 = dict(dh=100.0, dv=0.5, dgamma=0.005, dinc=0.005)    # 终端残差通过线 = 规则容差的 1%
+NTOL = 1e-5                                              # 内缩限值的数值容差 (相对): 步长与舍入引起的峰值差在 1e-5 量级
 MET_KEYS = ("qmax", "alp_tr", "alp_max", "nx1", "nx2", "nymax", "nzmax", "alp_rate", "eta_min", "eta_max", "mass_err",
             "t_qmax", "t_alp_tr", "t_alp_max", "t_nx1", "t_nx2", "t_nymax", "t_alp_rate")
 INK = dict(qmax="q", alp_max="alp", alp_tr="alp_tr", nx1="nx1", nx2="nx2", nymax="ny", alp_rate="rate")
@@ -32,7 +33,7 @@ def _init_worker(pack, layout):
     _SIM = simulate.Simulator(rocket, aero.AeroTable.load(_PACK.aero_table))
 
 
-def get_simulator(pack, layout="P9Y3"):
+def get_simulator(pack, layout="P8Y2"):
     """当前进程的积分器单例 (主进程用); 同时选定设计布局."""
     global _SIM, _PACK
     design.use_layout(layout)
@@ -69,7 +70,7 @@ def _fly_task(args):
 class Evaluator:
     """并行评估器: workers 个子进程, 每个持有一份积分器与同一设计布局."""
 
-    def __init__(self, pack, layout="P9Y3", workers=None):
+    def __init__(self, pack, layout="P8Y2", workers=None):
         design.use_layout(layout)
         self.pack, self.layout = str(pack), layout
         self.workers = workers or max(1, min(8, (os.cpu_count() or 2) - 2))
@@ -108,8 +109,23 @@ def check(out, tol_scale=1.0, tight=None):
     tight = tight or TIGHT
     e = out["endpoint"]
     dev = dict(dh=e[0] - TARGET["h"], dv=e[1] - TARGET["v"], dgamma=e[2] - TARGET["gamma"], dinc=e[3] - TARGET["inc"])
-    viol = [k for k, lim in INK.items() if out["met"][k] > tight[lim]]
+    viol = [k for k, lim in INK.items() if out["met"][k] > tight[lim] * (1.0 + NTOL)]
     viol += [k for k in dev if abs(dev[k]) > TOL1[k] * tol_scale]
+    return not viol, dev, viol
+
+
+RULE_BOX = dict(dh=10e3, dv=50.0, dgamma=0.5, dinc=0.5)   # 规则终端容差 (表 4-2): m, m/s, deg, deg
+
+
+def check_box(out, tight=None):
+    """按规则容差盒判定可行性 (终端量落在名义值 +- 容差内即可, 用于容差利用方案的估值) -> (是否可行, 终端偏差, 越界项)."""
+    if not out.get("ok"):
+        return False, {}, ["不完整:" + out.get("reason", "")]
+    tight = tight or TIGHT
+    e = out["endpoint"]
+    dev = dict(dh=e[0] - TARGET["h"], dv=e[1] - TARGET["v"], dgamma=e[2] - TARGET["gamma"], dinc=e[3] - TARGET["inc"])
+    viol = [k for k, lim in INK.items() if out["met"][k] > tight[lim]]
+    viol += [k for k in dev if abs(dev[k]) > RULE_BOX[k] * (1.0 - 1e-6)]
     return not viol, dev, viol
 
 
@@ -131,7 +147,7 @@ def save_design(path, x, extra=None):
 def load_design(path):
     """读取设计 -> (设计向量, 字典)."""
     d = json.loads(Path(path).read_text(encoding="utf-8"))
-    design.use_layout(d.get("layout", "P9Y3"))
+    design.use_layout(d.get("layout", "P8Y2"))
     return np.array([d["vector"][n] for n in design.NAMES]), d
 
 

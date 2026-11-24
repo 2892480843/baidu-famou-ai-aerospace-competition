@@ -1,0 +1,83 @@
+{
+ "total_seconds": 397.86003337500006,
+ "steps": [
+  {
+   "step": "优化点 tb1_166.19",
+   "seconds": 9.743661915999837,
+   "payload": 8745.681460747861,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_178.00",
+   "seconds": 19.45946158299921,
+   "payload": 9117.65132410239,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_186.00",
+   "seconds": 16.618224125006236,
+   "payload": 9432.109451684444,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_191.00",
+   "seconds": 6.824092374998145,
+   "payload": 9677.652598183242,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_193.50",
+   "seconds": 20.083212375000585,
+   "payload": 9788.704271146104,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tb1_192.25",
+   "seconds": 15.02714399999968,
+   "payload": 9748.934974416508,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_193.50",
+   "seconds": 10.754816624998057,
+   "payload": 9815.411711294753,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_194.50",
+   "seconds": 58.14421412500087,
+   "payload": 9541.750973004202,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tb1_194.00",
+   "seconds": 40.92441891600174,
+   "payload": 9726.873596220623,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_194.50",
+   "seconds": 55.10625183400407,
+   "payload": 9538.535777243007,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_195.00",
+   "seconds": 47.77642345899949,
+   "payload": 9325.404913872864,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tb1_194.75",
+   "seconds": 43.53732633400068,
+   "payload": 9412.512144334672,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tb1_194.62",
+   "seconds": 53.80359762500302,
+   "payload": 9480.028935189483,
+   "feasible": true
+  }
+ ]
+}

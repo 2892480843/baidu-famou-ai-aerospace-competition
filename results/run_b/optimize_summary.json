@@ -1,0 +1,28 @@
+{
+ "best": "tb1_195.20",
+ "payload": 9943.419300582604,
+ "figures": {
+  "tcoast_135.94": "results/run_b/figs/candidates/tcoast_135.94.png",
+  "tcoast_142.50": "results/run_b/figs/candidates/tcoast_142.50.png",
+  "tcoast_123.95": "results/run_b/figs/candidates/tcoast_123.95.png",
+  "tcoast_160.00": "results/run_b/figs/candidates/tcoast_160.00.png",
+  "tcoast_205.00": "results/run_b/figs/candidates/tcoast_205.00.png",
+  "tcoast_250.00": "results/run_b/figs/candidates/tcoast_250.00.png",
+  "tcoast_301.06": "results/run_b/figs/candidates/tcoast_301.06.png",
+  "tcoast_352.13": "results/run_b/figs/candidates/tcoast_352.13.png",
+  "tb1_166.19": "results/run_b/figs/candidates/tb1_166.19.png",
+  "tb1_178.00": "results/run_b/figs/candidates/tb1_178.00.png",
+  "tcoast_500.00": "results/run_b/figs/candidates/tcoast_500.00.png",
+  "tb1_186.00": "results/run_b/figs/candidates/tb1_186.00.png",
+  "tcoast_700.00": "results/run_b/figs/candidates/tcoast_700.00.png",
+  "tb1_191.00": "results/run_b/figs/candidates/tb1_191.00.png",
+  "tcoast_900.00": "results/run_b/figs/candidates/tcoast_900.00.png",
+  "tb1_193.50": "results/run_b/figs/candidates/tb1_193.50.png",
+  "tcoast_1100.00": "results/run_b/figs/candidates/tcoast_1100.00.png",
+  "tb1_194.50": "results/run_b/figs/candidates/tb1_194.50.png",
+  "tb1_195.00": "results/run_b/figs/candidates/tb1_195.00.png",
+  "peak_free": "results/run_b/figs/candidates/peak_free.png",
+  "tb1_195.10": "results/run_b/figs/candidates/tb1_195.10.png",
+  "tb1_195.20": "results/run_b/figs/candidates/tb1_195.20.png"
+ }
+}

@@ -1,0 +1,8 @@
+layout,n_phi,n_psi,n_rows,tb1,tcoast,tf,payload,payload_fine,qmax,alp_max,alp_tr,nx1,nx2,alp_rate,active,feasible,trim_names,trim_cond,seconds,design
+P10Y2,10,2,12,193.00,948.36,1317.06,9803.096,9803.095,39.7916,7.8984,2.8971,3.9792,6.1900,1.1959,qmax+alp_max+alp_tr+nx1,True,mpl+az+tcoast+p_end1,43.2,99,results/explore/layouts2_tb1_193_P10Y2_193.00.json
+P10Y0,10,0,12,193.00,943.00,1311.71,9788.933,9788.929,39.7923,7.8985,2.8960,3.9792,6.1952,0.7990,qmax+alp_max+alp_tr+nx1,True,mpl+az+tcoast+p_end1,43.2,127,results/explore/layouts2_tb1_193_P10Y0_193.00.json
+P9Y3,9,3,11,193.00,949.49,1318.20,9800.136,9800.130,39.7920,7.8984,2.8940,3.9792,6.1911,0.7971,qmax+alp_max+nx1,True,mpl+az+tcoast+p_end1,43.0,24,results/explore/layouts2_tb1_193_P9Y3_193.00.json
+P8Y0,8,0,10,193.00,942.24,1310.95,9777.167,9777.168,39.7920,7.8984,2.8946,3.9792,6.1996,0.6806,qmax+alp_max+alp_tr+nx1,True,mpl+az+tcoast+p_end1,43.2,190,results/explore/layouts2_tb1_193_P8Y0_193.00.json
+P15Y3,14,3,16,193.00,955.30,1324.00,9805.621,9805.625,39.7917,7.7693,2.8994,3.9792,6.1891,1.0105,qmax+alp_tr+nx1,True,mpl+az+tcoast+p_end1,31.0,29,results/explore/layouts2_tb1_193_P15Y3_193.00.json
+P13Y3T,13,3,18,193.00,957.16,1327.55,9834.544,9834.549,39.7920,7.8440,2.8939,3.9792,6.1784,0.4997,qmax+nx1,True,mpl+az+tcoast+p_end1,31.7,48,results/explore/layouts2_tb1_193_P13Y3T_193.00.json
+P13Y0T,13,0,18,193.00,949.00,1319.40,9818.721,9818.724,39.7996,7.6503,2.8988,3.9800,6.1842,0.4148,qmax+alp_tr+nx1,False,mpl+az+tcoast+p_end1,31.7,61,results/explore/layouts2_tb1_193_P13Y0T_193.00.json

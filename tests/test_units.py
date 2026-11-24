@@ -153,6 +153,78 @@ def test_design(dp):
     x2 = D.fit_values(np.zeros(D.N) + x, tl, tab)        # 目标本身就是同节点的分段线性函数 -> 应精确再现
     err = max(abs(x2[D.INDEX[k]] - x[D.INDEX[k]]) for k in ("p1", "p2", "p3", "p4", "p_ign", "p_end1", "p_r", "p_f"))
     check("设计: 加权最小二乘投影对同节点的分段线性程序精确再现", err < 1e-9, "最大偏差 %.1e" % err)
+    # 带偏航的布局: 偏航节点与俯仰节点同序 (分量名, 锚点, 参数); 给出偏航目标时投影同样精确再现
+    for layout in ("P9Y3", "P10Y2", "P8Y2", "P13Y3T"):
+        D.use_layout(layout)
+        xs = np.zeros(D.N)
+        for k, v in dict(mpl=8700.0, tb1=170.0, tcoast=360.0, p4=25.0, p_ign=26.0, p_end1=17.0, p_r=1.0, p_f=-2.0).items():
+            xs[D.INDEX[k]] = v
+        ys = D.node_list()[1]
+        vals = dict(y_e1=1.5, y_r=-3.0, y_f=2.0)                                       # 偏航目标: 恰由本布局的偏航节点给出 (首节点之前恒定)
+        tabp = D.Piecewise([D.node_time(a, u, tl, xs) for k, a, u in ys], [vals[k] for k, a, u in ys])
+        x3 = D.fit_values(xs, tl, tab, tabp)
+        e_y = max(abs(x3[D.INDEX[k]] - tabp(D.node_time(a, u, tl, x3))) for k, a, u in ys)
+        ok = all(k in D.INDEX and a in ("B1", "R", "B2") for k, a, u in ys)
+        check("设计 %s: 偏航节点定义与投影正确" % layout, ok and e_y < 1e-9, "最大偏差 %.1e" % e_y)
+    D.use_layout("P10Y2")
+    xs = np.zeros(D.N)
+    xs[D.INDEX["y_e1"]], xs[D.INDEX["y_r"]], xs[D.INDEX["p_r"]] = 1.5, -3.0, 0.5
+    fl = D.flip_yaw(xs)
+    check("设计: 参考系翻转处理只给二次点火起的偏航节点加 180 度, 其余分量不动",
+          fl[D.INDEX["y_r"]] == 177.0 and fl[D.INDEX["y_e1"]] == 1.5 and fl[D.INDEX["p_r"]] == 0.5 and xs[D.INDEX["y_r"]] == -3.0,
+          "y_r=%.3f y_e1=%.3f" % (fl[D.INDEX["y_r"]], fl[D.INDEX["y_e1"]]))
+    D.use_layout("P10Y0")
+
+
+def test_counts(sim, dp):
+    """节点数: 主布局 P10Y0 的程序表行数与两通道折点合计都不超过 12; 带偏航的备选布局只满足行数读法."""
+    import verify
+    from src import design as D, seed
+    for layout, yaws, want in (("P10Y0", (), (12, 10, 0)), ("P8Y2", (1.5, -3.0), (10, 8, 4)), ("P10Y2", (1.5, -3.0), (12, 10, 4))):
+        x, _ = seed.from_baseline(dp, layout)
+        for k, v in zip(("y_e1", "y_r"), yaws):
+            x[D.INDEX[k]] = v
+        res = sim.fly(D.to_program(x), float(x[0]), float(x[1]), dt=0.5)
+        rows = D.program_table(res)
+        t = [r[0] for r in rows]
+        n_phi = verify.effective_nodes(t, [round(r[1], 6) for r in rows])
+        n_psi = verify.effective_nodes(t, [round(r[2], 6) for r in rows])
+        got = (len(rows), n_phi, n_psi)
+        check("节点数 %s: 程序表 %d 行, 俯仰折点 %d + 偏航折点 %d = %d (行数读法 %s, 折点读法 %s)" % (
+            layout, len(rows), n_phi, n_psi, n_phi + n_psi, "满足" if len(rows) <= 12 else "不满足",
+            "满足" if n_phi + n_psi <= 12 else "不满足"), got == want, "实测 %s" % (got,))
+
+
+def test_optimize(sim, dp):
+    """优化器 (串行评估, 较慢, --slow 时运行): 从基准初值出发能求到可行解; 整批配平、差分进化、容差盒判定可用且可复现."""
+    from src import design as D, evaluate, optimize, seed
+    from src.analysis import SerialEval
+    ev = SerialEval(sim)
+    x0, _ = seed.from_baseline(dp, "P8Y2")
+    x, info = optimize.solve(ev, x0, fixed=("tb1",), maxiter=60)
+    x, d = optimize.polish(ev, x, info["trim_names"], dt=0.1)
+    ok, dev, viol = evaluate.check(d)
+    check("优化: 从基准初值出发 (tb1 = 166.19 s) 求到可行解, 载荷 > 8700 kg", ok and x[0] > 8700.0,
+          "载荷 %.3f kg, 可行 %s%s" % (x[0], ok, "" if ok else " " + ",".join(viol)))
+    corner = dict(d, endpoint=[490.1e3, 7563.1, 0.0, 55.0])
+    check("容差盒: 终端落在规则容差角点内侧 (490.1 km / 7563.1 m/s) 时按容差盒判可行、按名义入轨判不可行; 出界判不可行",
+          evaluate.check_box(corner)[0] and not evaluate.check(corner)[0]
+          and not evaluate.check_box(dict(d, endpoint=[489e3, 7563.1, 0.0, 55.0]))[0]
+          and not evaluate.check_box(dict(d, endpoint=[500e3, 7612.6, 0.6, 55.0]))[0])
+    rng = np.random.default_rng(0)
+    X = np.array([x + rng.normal(0.0, 1.0, D.N) * D.SCALE * 0.002 for _ in range(6)])
+    Xb, res = optimize.batch_trim(ev, X, info["trim_names"])
+    check("优化: 整批配平把 6 个邻点的终端残差压到 1e-3 以内", float(np.max(res)) < 1e-3, "最大残差 %.1e" % np.max(res))
+    a = optimize.differential_evolution(ev, x, pop=6, gens=1, trim_names=info["trim_names"])
+    b = optimize.differential_evolution(ev, x, pop=6, gens=1, trim_names=info["trim_names"])
+    check("优化: 差分进化固定种子两次结果逐位一致", a["hist"] == b["hist"] and a["payload_fine"] == b["payload_fine"]
+          and a["vector"] == b["vector"])
+    check("优化: 差分进化的最优个体可行且不劣于起点", a["feasible"] and a["payload_fine"] >= x[0] - 1e-6,
+          "载荷 %.3f 对起点 %.3f" % (a["payload_fine"], x[0]))
+    bad = x.copy()
+    bad[D.INDEX["tb1"]], bad[D.INDEX["tcoast"]] = 40.0, 3000.0
+    _, ib = optimize.solve(ev, bad, fixed=("tb1",), maxiter=60)
+    check("优化: 起点配平失败时直接返回, 不做外层优化", bool(ib.get("failed_start")) and not ib["stages"])
 
 
 def test_stages():
@@ -220,6 +292,9 @@ def main(pkg):
     test_design(dp)
     test_stages()
     test_simulator(sim, dp)
+    test_counts(sim, dp)
+    if "--slow" in sys.argv:
+        test_optimize(sim, dp)
     print("约束限值 (来自 constraints.txt): 终端 dh=%.0f m dV=%.0f m/s dgam=%.1f° dinc=%.1f°; 过程 q=%.0f Pa alpha=%.0f/%.0f° "
           "nx=%.0f/%.0f g ny=%.0f g; 控制 rate=%.1f°/s 节点<=%d 节流 %s" % (
               lim.dh, lim.dv, lim.dgamma, lim.dinc, lim.q_max, lim.alpha_tr, lim.alpha_max, lim.nx1_max, lim.nx2_max, lim.ny_max,

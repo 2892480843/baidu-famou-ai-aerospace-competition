@@ -11,3 +11,4 @@ notes/pdf_pages/
 *.npy.tmp
 # 探索性运行的中间产物 (保留脚本, 结果文件体积大且可重算)
 results/explore/*.log
+.v2c/
