@@ -155,6 +155,17 @@ def test_design(dp):
     check("设计: 加权最小二乘投影对同节点的分段线性程序精确再现", err < 1e-9, "最大偏差 %.1e" % err)
 
 
+def test_stages():
+    """限值收紧序列: 从起点的越界幅度出发逐级收到 1.0, 必须递减且末级为 1.0."""
+    from src import evaluate, optimize
+    for over in (0.9, 1.02, 1.2, 1.5, 2.5):
+        d = dict(ok=True, met={k: over * evaluate.TIGHT[lim] for k, lim in evaluate.INK.items()})
+        f = optimize.stage_factors(d)
+        check("收紧序列: 起点越界 %.2f 倍 -> %s" % (over, [round(v, 3) for v in f]),
+              f[-1] == 1.0 and all(a > b for a, b in zip(f, f[1:])) and len(f) <= optimize.MAX_TIGHTEN_STEPS
+              and (len(f) == 1 if over <= 1.06 else f[0] >= over))      # 只有百分之几的越界: 直接在内缩限值上求解
+
+
 def test_simulator(sim, dp):
     nodes = tuple(("ABS", float(r["T[s]"]), float(r["PHI[deg]"])) for r in csv.DictReader(open(dp.baseline_program, encoding="utf-8")))
     prog = simulate.Program(phi=nodes, tb1=166.19, tcoast=352.13)
@@ -207,6 +218,7 @@ def main(pkg):
     test_geometry(R, dp)
     test_program()
     test_design(dp)
+    test_stages()
     test_simulator(sim, dp)
     print("约束限值 (来自 constraints.txt): 终端 dh=%.0f m dV=%.0f m/s dgam=%.1f° dinc=%.1f°; 过程 q=%.0f Pa alpha=%.0f/%.0f° "
           "nx=%.0f/%.0f g ny=%.0f g; 控制 rate=%.1f°/s 节点<=%d 节流 %s" % (

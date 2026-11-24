@@ -18,6 +18,7 @@ from .program import Piecewise
 S1_TIMES = {1: [30.0], 2: [20.0, 70.0], 3: [12.0, 35.0, 75.0], 4: [12.0, 32.0, 65.0, 110.0], 5: [10.0, 28.0, 50.0, 80.0, 115.0]}
 BASE_TL = dict(meco=158.737, sep=162.737, ign=168.737)          # 基准弹道的事件时刻 (s)
 BASE_ETA = 0.691                                              # 基准弹道一级关机前的节流比 (闭环节流的末端值)
+DEFAULTS = dict(tq=60.0, eq=0.9)                              # 节流斗的缺省中心时刻 (s) 与深度
 
 
 def pick_times(times_ref, n):
@@ -47,6 +48,9 @@ def project(layout, tl, target_phi, target_psi=None, base=None, s1_times=None):
     x = np.zeros(design.N)
     for k, v in (base or {}).items():
         if k in design.INDEX:
+            x[design.INDEX[k]] = v
+    for k, v in DEFAULTS.items():                       # 布局有、base 没给的分量取缺省值 (如节流斗)
+        if k in design.INDEX and k not in (base or {}):
             x[design.INDEX[k]] = v
     n = design.LAYOUT["s1"]
     if s1_times is None:

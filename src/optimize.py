@@ -271,11 +271,11 @@ class _Stagnant(Exception):
     """载荷连续若干轮不再变化且可行: 提前结束 SLSQP."""
 
 
-def solve_reduced(rp, x0, maxiter=150, ftol=1e-10, verbose=False, label="", stall=12, stall_tol=0.003):
+def solve_reduced(rp, x0, maxiter=150, ftol=1e-10, verbose=False, label="", stall=10, stall_tol=0.15):
     """在降维问题上从 x0 出发做一次 SLSQP. 返回 (x, 诊断字典).
 
     载荷连续 stall 轮的极差小于 stall_tol (kg) 且过程约束越界不超过 0.1% 时提前结束:
-    SLSQP 在最优点附近常以极慢的速度爬行, 跑满迭代上限只多出不到 0.1 kg.
+    SLSQP 在最优点附近只是在一个很窄的范围内来回振荡 (实测 ±0.06 kg), 跑满迭代上限不会更好.
     """
     x0 = np.asarray(x0, float)
     t0 = time.perf_counter()
@@ -330,7 +330,8 @@ def stage_factors(digest, n_max=MAX_TIGHTEN_STEPS):
     f0 = over * 1.03
     if f0 <= 1.06:                                  # 起点只有百分之几的越界: 直接在内缩限值上求解
         return [1.0]
-    return [float(v) for v in np.geomspace(f0, 1.0, min(n_max, 2 + int(np.ceil(np.log(f0) / np.log(1.5)))))][::-1]
+    n = min(n_max, 2 + int(np.ceil(np.log(f0) / np.log(1.5))))     # 每级把越界幅度收到约三分之二
+    return [float(v) for v in np.geomspace(f0, 1.0, n)]            # geomspace(f0, 1.0) 本身递减: 先松后紧, 末级为内缩限值
 
 
 def violation(ev, x, tight=None, fixed=(), dt=0.5, dt_coast=5.0):

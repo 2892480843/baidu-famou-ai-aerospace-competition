@@ -132,7 +132,7 @@ def fit_values(x, tl, target_phi, target_psi=None, windows=None, step=0.25):
         windows = [(0.0, tl["meco"]), (tl["ign"], tl["seco1"]), (tl["restart"], tl["tf"])]
     phi_nodes, psi_nodes = node_list()
     for nodes, target in ((phi_nodes, target_phi), (psi_nodes, target_psi)):
-        if target is None:
+        if target is None or not nodes:
             continue
         times = np.array([node_time(a, u, tl, x) for _, a, u in nodes])
         known = [n for n, _, _ in nodes if n is not None]
