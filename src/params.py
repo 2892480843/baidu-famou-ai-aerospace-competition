@@ -138,10 +138,13 @@ class DataPack:
     def ref_events(self):
         return self.root / "ref_events.csv"
 
+    def __post_init__(self):
+        object.__setattr__(self, "root", Path(self.root))
+
     def load(self):
         """读取火箭参数与约束限值 -> (Rocket, Limits)."""
         rk = read_kv(self.root / "rocket_params.txt")
-        cn = read_kv(self.root / "constraints.txt")
+        cn = read_kv(Path(self.root) / "constraints.txt")
         s1, s2, fa, sq, st, tg, cs = rk["stage1"], rk["stage2"], rk["fairing"], rk["sequence"], rk["site"], rk["target"], rk["constants"]
         rocket = Rocket(
             s1_mass=_num(rk, "stage1", "级总质量_kg"), s1_prop=_num(rk, "stage1", "可用推进剂_kg"),

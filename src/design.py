@@ -182,25 +182,31 @@ def scales():
     return SCALE.copy()
 
 
+def throttle_column(res):
+    """节流列: 由一、二级两张节流表拼成一条分段线性指令 (表 3-6 的 Thr 列).
+
+    一级段用一级节点 (末端在一级关机时刻再放一个节点), 二级两个点火段用二级节点; 关机与滑行段只在
+    两端取值 (发动机不工作, 取值不影响推力), 整列落在节流范围内. 返回 Piecewise.
+    """
+    one = Piecewise([0.0], [1.0])
+    thr1, thr2 = res.tabs["thr1"] or one, res.tabs["thr2"] or one
+    tl = res.tl
+    nodes = [(t, v) for t, v in zip(thr1.t, thr1.v) if 0.0 < t < tl["meco"]]
+    nodes.append((tl["meco"], thr1(tl["meco"])))
+    for a, b in ((tl["ign"], tl["seco1"]), (tl["restart"], tl["tf"])):
+        nodes.append((a, thr2(a)))
+        nodes += [(t, v) for t, v in zip(thr2.t, thr2.v) if a < t < b]
+        nodes.append((b, thr2(b)))
+    return Piecewise(*_unique(nodes))
+
+
 def program_table(res):
     """合成程序表 (表 3-6): 各通道节点时刻取并集, 每个通道在这些时刻的值由它自己的分段线性函数给出.
 
-    节流列由一、二级两张节流表拼成一条分段线性指令: 一级段用一级节点, 二级两个点火段用二级节点,
-    关机与滑行段只在两端取值 (发动机不工作, 取值不影响推力), 但保证整列落在节流范围内.
-    返回 [t, PHI, PSI, Thr] 行.
+    返回 [t, PHI, PSI, Thr] 行. traj 的推力列与校验器的重放都以这张表的 Thr 列为准 (throttle_column).
     """
-    phi, psi, thr1, thr2 = (res.tabs[k] for k in ("phi", "psi", "thr1", "thr2"))
-    one = Piecewise([0.0], [1.0])
-    thr1, thr2 = thr1 or one, thr2 or one
-    tl = res.tl
-    eta_nodes = [(t, v) for t, v in zip(thr1.t, thr1.v) if 0.0 < t < tl["meco"]]
-    eta_nodes.append((tl["meco"], thr1(tl["meco"])))
-    for a, b in ((tl["ign"], tl["seco1"]), (tl["restart"], tl["tf"])):
-        eta_nodes.append((a, thr2(a)))
-        eta_nodes += [(t, v) for t, v in zip(thr2.t, thr2.v) if a < t < b]
-        eta_nodes.append((b, thr2(b)))
-    eta = Piecewise(*_unique(eta_nodes))
-    times = _unique([(t, 0.0) for pw in (phi, psi, eta) for t in pw.t] + [(tl["tf"], 0.0)])
+    phi, psi, eta = res.tabs["phi"], res.tabs["psi"], throttle_column(res)
+    times = _unique([(t, 0.0) for pw in (phi, psi, eta) if pw is not None for t in pw.t] + [(res.tl["tf"], 0.0)])
     return [[t, phi(t), psi(t) if psi is not None else 0.0, eta(t)] for t in times[0]]
 
 

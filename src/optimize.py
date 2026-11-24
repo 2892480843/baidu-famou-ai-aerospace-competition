@@ -37,7 +37,7 @@ TRIM_POOL = ("tcoast", "tb1", "p_end1", "p_r", "p_f")      # 内层配平分量�
 MAX_TIGHTEN_STEPS = 4          # 过程约束限值从 "起点可行" 收紧到内缩限值所用的级数 (最多)
 # 回退量: 最后把各内缩限值再收紧这个比例做一轮短迭代, 使求解器的数值残差和粗细步长之间的峰值估计残差
 # (动压 ~1e-5, 跨声速攻角 ~1e-3) 都落在内缩限值以内
-BACKOFF = dict(q=2e-4, alp=2e-4, alp_tr=1e-3, rate=1e-3, nx1=2e-4, nx2=1e-3, ny=1e-3)
+BACKOFF = dict(q=2e-4, alp=2e-4, alp_tr=1.5e-3, rate=1e-3, nx1=2e-4, nx2=1e-3, ny=1e-3)
 
 
 def residuals(endpoint, target):
@@ -267,30 +267,48 @@ class ReducedProblem:
         return self.jac_cache[key]
 
 
-def solve_reduced(rp, x0, maxiter=150, ftol=1e-10, verbose=False, label=""):
-    """在降维问题上从 x0 出发做一次 SLSQP. 返回 (x, 诊断字典)."""
+class _Stagnant(Exception):
+    """载荷连续若干轮不再变化且可行: 提前结束 SLSQP."""
+
+
+def solve_reduced(rp, x0, maxiter=150, ftol=1e-10, verbose=False, label="", stall=12, stall_tol=0.003):
+    """在降维问题上从 x0 出发做一次 SLSQP. 返回 (x, 诊断字典).
+
+    载荷连续 stall 轮的极差小于 stall_tol (kg) 且过程约束越界不超过 0.1% 时提前结束:
+    SLSQP 在最优点附近常以极慢的速度爬行, 跑满迭代上限只多出不到 0.1 kg.
+    """
     x0 = np.asarray(x0, float)
     t0 = time.perf_counter()
-    hist = []
+    hist, last_z = [], [None]
     keep = set(np.where(rp.prob.free)[0][rp.z_pos].tolist())          # 外层变量在完整设计向量里的位置
     bounds = [(b[0] / sc, b[1] / sc) for k, (b, sc) in enumerate(zip(design.bounds(), rp.prob.scale)) if k in keep]
     it = {"k": 0}
 
     def cb(z):
         it["k"] += 1
+        last_z[0] = np.array(z, float)
         f, g, x, res = rp.eval(z, x0)
         hist.append([it["k"], x[0], min(g), res, x.tolist()])
         if verbose and (it["k"] % 10 == 0 or it["k"] == 1):
             print("  [%s] it=%3d 载荷=%9.3f 最小裕度=%+.4f 配平残差=%.1e 累计 %.0fs" % (
                 label, it["k"], x[0], min(g), res, time.perf_counter() - t0), flush=True)
+        if len(hist) >= stall:
+            recent = hist[-stall:]
+            if (max(r[1] for r in recent) - min(r[1] for r in recent) < stall_tol
+                    and min(r[2] for r in recent) > -1e-3 and max(r[3] for r in recent) < 1e-2):
+                raise _Stagnant
 
-    r = minimize(lambda z: rp.eval(z, x0)[0], rp.prob.reduce(x0)[rp.z_pos], jac=lambda z: rp.jac(z, x0)[0],
-                 bounds=bounds, method="SLSQP",
-                 constraints=[dict(type="ineq", fun=lambda z: rp.eval(z, x0)[1], jac=lambda z: rp.jac(z, x0)[1])],
-                 options=dict(maxiter=maxiter, ftol=ftol), callback=cb)
-    x = rp.eval(r.x, x0)[2]
-    f, g, _, res = rp.eval(r.x, x0)
-    info = dict(success=bool(r.success), message=str(r.message), nit=int(r.nit), seconds=time.perf_counter() - t0,
+    try:
+        r = minimize(lambda z: rp.eval(z, x0)[0], rp.prob.reduce(x0)[rp.z_pos], jac=lambda z: rp.jac(z, x0)[0],
+                     bounds=bounds, method="SLSQP",
+                     constraints=[dict(type="ineq", fun=lambda z: rp.eval(z, x0)[1], jac=lambda z: rp.jac(z, x0)[1])],
+                     options=dict(maxiter=maxiter, ftol=ftol), callback=cb)
+        z_end, message, success = np.array(r.x, float), str(r.message), bool(r.success)
+    except _Stagnant:
+        z_end, message, success = last_z[0], "载荷停滞, 提前结束", True
+    x = rp.eval(z_end, x0)[2]
+    f, g, _, res = rp.eval(z_end, x0)
+    info = dict(success=success, message=message, nit=len(hist), seconds=time.perf_counter() - t0,
                 payload=float(x[0]), min_ineq=float(min(g)), trim_res=float(res), hist=hist)
     return x, info
 
@@ -359,13 +377,18 @@ def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=BACKOFF, 
         x_new, feas = run(fac, maxiter, x, "限值x%.3f" % fac)
         x = feas if feas is not None else x_new
     if backoff:
-        x_b, feas_b = run(backoff, backoff_iter, x, "回退")
-        cands = [x, x_b] + ([feas_b] if feas_b is not None else [])
-        scored = [(violation(ev, c, dt=dt, dt_coast=dt_coast)[0], -float(c[0]), k) for k, c in enumerate(cands)]
-        x = cands[min(scored)[2]]                   # 越界最小者优先, 其次载荷大者
+        x_b, _ = run(backoff, backoff_iter, x, "回退")
+        tight_b = {k: v * (1.0 - backoff[k]) for k, v in TIGHT.items()}
+        if violation(ev, x_b, tight=tight_b, fixed=fixed, dt=dt, dt_coast=dt_coast)[0] <= 1e-6:
+            x = x_b                                   # 回退结果满足回退限值: 采用
+        else:                                         # 回退没成功: 按内缩限值下的越界量择优, 其次载荷大者
+            cands = [x, x_b]
+            scored = [(violation(ev, c, fixed=fixed, dt=dt, dt_coast=dt_coast)[0], -float(c[0]), k) for k, c in enumerate(cands)]
+            x = cands[min(scored)[2]]
     x, res1, _ = trim(ev, x, names=trim_names, dt=dt, dt_coast=dt_coast)
+    v_end, d_end = violation(ev, x, tight=tight_b if backoff else None, fixed=fixed, dt=dt, dt_coast=dt_coast)
     return x, dict(trim_names=list(trim_names), trim_cond=cond, stages=log, trim_res0=res0, trim_res1=res1,
-                   digest=ev.run([x], dt=dt, dt_coast=dt_coast)[0])
+                   violation=v_end, digest=d_end)
 
 
 def polish(ev, x, trim_names, dt=0.1, target=None):
