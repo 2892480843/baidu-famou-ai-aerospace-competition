@@ -16,18 +16,68 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import geometry as geo
-from .atmosphere import Atmosphere
+from .atmosphere import Atmosphere, LAYERS
 from .program import Piecewise, resolve
 
 # aux 向量的分量顺序 (SI 单位, 角度为度)
-A_PHI, A_PSI, A_ALP, A_BET, A_MA, A_Q, A_P, A_DRAG, A_ETA, A_NX, A_NY, A_NZ = range(12)
-N_AUX = 12
+A_PHI, A_PSI, A_ALP, A_BET, A_MA, A_Q, A_P, A_DRAG, A_ETA, A_NX, A_NY, A_NZ, A_H = range(13)
+N_AUX = 13
+LAYER_H = tuple(h for h, _, _ in LAYERS[1:])     # 大气层界面高度: 密度梯度在此不连续, 动压随时间的曲线在此有折角
 
 EV_LIFTOFF, EV_MECO, EV_SEP, EV_IGN, EV_FAIR, EV_SECO1, EV_RESTART, EV_TF = (
     "一级点火", "一级关机", "级间分离", "二级一次点火", "抛整流罩", "二级一次关机", "二级二次点火", "入轨(二级燃尽)")
 
 # 表 3-3 记录事件行时输出所用的发动机状态 (沿用参考表做法: 关机行记关机后, 入轨行记关机前)
 EVENT_ENGINE = {EV_LIFTOFF: 1, EV_MECO: 0, EV_SEP: 0, EV_IGN: 2, EV_SECO1: 0, EV_RESTART: 2, EV_TF: 2}
+
+
+def _lagrange(pts, t):
+    """过三点的拉格朗日二次插值. pts = [(t_i, v_i)]."""
+    (ta, va), (tb, vb), (tc, vc) = pts
+    return (va * (t - tb) * (t - tc) / ((ta - tb) * (ta - tc)) + vb * (t - ta) * (t - tc) / ((tb - ta) * (tb - tc))
+            + vc * (t - ta) * (t - tb) / ((tc - ta) * (tc - tb)))
+
+
+def _quad_coeffs(pts, m_e):
+    """过三个采样点 (t, 马赫数, _) 的二次插值, 以中间点为原点 u = t - t_b 写成 c2 u^2 + c1 u + c0 (值再减去 m_e).
+
+    三个拉格朗日基函数分别正比于 u (u + w)、(u + p)(u + w)、(u + p) u, 其中 p = t_b - t_a, w = t_b - t_c.
+    """
+    (ta, ma_a, _), (tb, ma_b, _), (tc, ma_c, _) = pts
+    p, w = tb - ta, tb - tc
+    a = (ma_a - m_e) / ((ta - tb) * (ta - tc))
+    b = (ma_b - m_e) / ((tb - ta) * (tb - tc))
+    c = (ma_c - m_e) / ((tc - ta) * (tc - tb))
+    return a + b + c, a * w + b * (p + w) + c * p, b * p * w
+
+
+def _edge_time(mhist, m_e):
+    """马赫数到达窗口边界 m_e 的时刻. mhist 为最近的采样点, 末两点夹住该边界.
+
+    有三个采样点时解二次插值的根, 落在夹住它的区间内才采用; 否则退回线性插值; 无法确定时返回 None.
+    """
+    (tb, ma_b, _), (tc, ma_c, _) = mhist[-2], mhist[-1]
+    if len(mhist) == 3:
+        c2, c1, c0 = _quad_coeffs(mhist, m_e)
+        disc = c1 * c1 - 4.0 * c2 * c0
+        roots = [tb + (-c1 + sgn * math.sqrt(disc)) / (2.0 * c2) for sgn in (-1.0, 1.0)] if c2 != 0.0 and disc >= 0.0 else []
+        for te in roots:
+            if min(tb, tc) - 1e-9 <= te <= max(tb, tc) + 1e-9:
+                return te
+    if ma_c == ma_b:
+        return None
+    return tb + (tc - tb) * (m_e - ma_b) / (ma_c - ma_b)
+
+
+def _edge_value(mhist, m_e):
+    """马赫数到达窗口边界 m_e 时的攻角 (与 _edge_time 同一套插值)."""
+    te = _edge_time(mhist, m_e)
+    if te is None:
+        return None
+    if len(mhist) == 3:
+        return _lagrange([(m[0], m[2]) for m in mhist], te)
+    (tb, _, alp_b), (tc, _, alp_c) = mhist[-2], mhist[-1]
+    return alp_b + (alp_c - alp_b) * (te - tb) / (tc - tb)
 
 
 @dataclass
@@ -110,7 +160,9 @@ class Simulator:
         # 过程量按 "节点区间" (相邻断点之间的一段) 分开统计峰值: 每个区间内峰值单峰, 作为独立的约束分量
         # 时函数是光滑的; 全程取最大值会把在不同时刻达到限值的几个峰混在一起, 梯度不再可信.
         segs, cur = [], [None]
-        prev = [None, 0.0]                           # 上一个被接受的步末端的攻角与时刻
+        prev = [None, 0.0, None, None]            # 上一个采样点的攻角、时刻、马赫数、高度
+        prev_y = [None]                           # 上一个采样点的状态
+        qhist, mhist = [], []                     # 最近三个采样点: (时刻, 动压) 与 (时刻, 马赫数, 攻角)
         eta_rng = [1.0, 0.0]                         # 工作段用到的节流比范围
         tabs = {"phi": None, "psi": None, "thr1": None, "thr2": None}
         flags = {"fair": True}
@@ -205,10 +257,13 @@ class Simulator:
                     nsp = 1.0
                 s_ = (vhx * spx + vhy * spy + vhz * spz) / nsp
                 bet = degrees(asin(1.0 if s_ > 1.0 else (-1.0 if s_ < -1.0 else s_)))
-            return der, (degrees(up), degrees(ps), alp, bet, ma, q, P, drag, eta, nx, ny, nz)
+            return der, (degrees(up), degrees(ps), alp, bet, ma, q, P, drag, eta, nx, ny, nz, rn - re)
 
         def step(t, y, h, eng):
-            """一步 RK4, 返回 (新状态, 新状态处的 aux)."""
+            """一步 RK4, 返回 (新状态, 末端 aux, 步中点 aux, 步中点状态).
+
+            步中点取第 3 级的状态 y + h/2*k2, 它与真实中点只差 O(h^3), 用来把过程量的采样加密一倍.
+            """
             k1, _ = rhs(t, y, eng, False)
             x, yy, z, vx, vy, vz, m = y
             y2 = (x + 0.5 * h * k1[0], yy + 0.5 * h * k1[1], z + 0.5 * h * k1[2], vx + 0.5 * h * k1[3],
@@ -216,7 +271,7 @@ class Simulator:
             k2, _ = rhs(t + 0.5 * h, y2, eng, False)
             y3 = (x + 0.5 * h * k2[0], yy + 0.5 * h * k2[1], z + 0.5 * h * k2[2], vx + 0.5 * h * k2[3],
                   vy + 0.5 * h * k2[4], vz + 0.5 * h * k2[5], m + 0.5 * h * k2[6])
-            k3, _ = rhs(t + 0.5 * h, y3, eng, False)
+            k3, aux_mid = rhs(t + 0.5 * h, y3, eng, True)
             y4 = (x + h * k3[0], yy + h * k3[1], z + h * k3[2], vx + h * k3[3], vy + h * k3[4], vz + h * k3[5], m + h * k3[6])
             k4, aux = rhs(t + h, y4, eng, True)
             c = h / 6.0
@@ -226,7 +281,7 @@ class Simulator:
                     vx + c * (k1[3] + 2.0 * (k2[3] + k3[3]) + k4[3]),
                     vy + c * (k1[4] + 2.0 * (k2[4] + k3[4]) + k4[4]),
                     vz + c * (k1[5] + 2.0 * (k2[5] + k3[5]) + k4[5]),
-                    m + c * (k1[6] + 2.0 * (k2[6] + k3[6]) + k4[6])), aux
+                    m + c * (k1[6] + 2.0 * (k2[6] + k3[6]) + k4[6])), aux, aux_mid, y3
 
         def locate(t, y, h, eng, hit):
             """在步 [0, h] 内二分出 hit(部分步末端状态) 首次为真的步长."""
@@ -247,31 +302,73 @@ class Simulator:
                           rate=0.0, t_q=0.0, t_alp=0.0, t_alp_tr=0.0, t_nx=0.0, t_ny=0.0, t_rate=0.0)
             segs.append(cur[0])
 
-        def track(t, aux):
-            """当前节点区间内的过程量峰值 (在每个被接受的步末端统计)."""
+        def track(t, aux, y):
+            """当前节点区间内的过程量峰值. 每个步在步中点与步末端各统计一次.
+
+            峰值估计尽量不依赖采样步长:
+              动压        取采样点的最大值; 光滑峰用最近三点的抛物线顶点修正; 相邻采样点穿过大气层界面
+                          (11/20/32/47/51/71 km, 密度梯度不连续处) 时直接在界面处求值 —— 那里的峰是折角,
+                          抛物线抓不住.
+              跨声速攻角  采样点在窗口内时直接取值; 相邻采样点跨过窗口边界 (Ma = 0.8 或 1.4) 时,
+                          用三点二次插值求边界时刻的攻角.
+            """
             s = cur[0]
             s["t1"] = t
-            q, ma, alp = aux[A_Q], aux[A_MA], aux[A_ALP]
+            q, ma, alp, alt = aux[A_Q], aux[A_MA], aux[A_ALP], aux[A_H]
+            qhist.append((t, q))
+            mhist.append((t, ma, alp))
+            del qhist[:-3]
+            del mhist[:-3]
+            if len(qhist) == 3 and qhist[1][1] >= qhist[0][1] and qhist[1][1] >= qhist[2][1]:
+                (ta, qa), (tb, qb), (tc, qc) = qhist
+                s_ab, s_bc = (qb - qa) / (tb - ta), (qc - qb) / (tc - tb)
+                curv = 2.0 * (s_bc - s_ab) / (tc - ta)             # 抛物线的二阶导数
+                if curv < 0.0:                                     # 中点是局部极大: 取顶点
+                    slope = s_ab + (s_bc - s_ab) * (tb - ta) / (tc - ta)
+                    tp = tb - slope / curv
+                    if ta <= tp <= tc:
+                        qp = qb - slope * slope / (2.0 * curv)
+                        if qp > s["q"]:
+                            s["q"], s["t_q"] = qp, tp
             if q > s["q"]:
                 s["q"], s["t_q"] = q, t
+            a0, t0, ma0, alt0 = prev
+            yp = prev_y[0]
+            if yp is not None and alt0 != alt:
+                for hb in LAYER_H:
+                    if (alt0 - hb) * (alt - hb) < 0.0:             # 两采样点之间穿过了大气层界面
+                        f = (hb - alt0) / (alt - alt0)
+                        rr = [yp[k] + f * (y[k] - yp[k]) for k in range(6)]
+                        wx, wy, wz = rr[3] + om * rr[1], rr[4] - om * rr[0], rr[5]
+                        qc = 0.5 * atm_at(hb)[0] * (wx * wx + wy * wy + wz * wz)
+                        if qc > s["q"]:
+                            s["q"], s["t_q"] = qc, t0 + f * (t - t0)
             if alp > s["alp"]:
                 s["alp"], s["t_alp"] = alp, t
-            if 0.8 <= ma <= 1.4:                                  # 跨声速窗口内的攻角
+            if ma > 0.0 and 0.8 <= ma <= 1.4:                      # 采样点在跨声速窗口内
                 s["tr"] = True
                 if alp > s["alp_tr"]:
                     s["alp_tr"], s["t_alp_tr"] = alp, t
+            if ma > 0.0 and ma0 is not None and ma0 > 0.0 and ma != ma0:
+                for m_e in (0.8, 1.4):
+                    if min(ma, ma0) < m_e < max(ma, ma0):         # 两采样点之间跨过了窗口边界
+                        alp_e = _edge_value(mhist, m_e)
+                        if alp_e is not None:
+                            s["tr"] = True
+                            if alp_e > s["alp_tr"]:
+                                s["alp_tr"], s["t_alp_tr"] = alp_e, _edge_time(mhist, m_e)
             if aux[A_NX] > s["nx"]:
                 s["nx"], s["t_nx"] = aux[A_NX], t
             if abs(aux[A_NY]) > s["ny"]:
                 s["ny"], s["t_ny"] = abs(aux[A_NY]), t
             if abs(aux[A_NZ]) > s["nz"]:
                 s["nz"] = abs(aux[A_NZ])
-            a0, t0 = prev
-            if a0 is not None and t0 > 0.0 and t > t0:            # 起飞瞬间攻角无定义, 首步不计变化率
+            if a0 is not None and t0 > 0.0 and t > t0:            # 起飞瞬间攻角无定义, 首个区间不计变化率
                 rate = abs(alp - a0) / (t - t0)
                 if rate > s["rate"]:
                     s["rate"], s["t_rate"] = rate, t
-            prev[0], prev[1] = alp, t
+            prev[0], prev[1], prev[2], prev[3] = alp, t, ma, alt
+            prev_y[0] = y
             if s["eng"]:
                 eta_rng[0] = min(eta_rng[0], aux[A_ETA])
                 eta_rng[1] = max(eta_rng[1], aux[A_ETA])
@@ -304,14 +401,15 @@ class Simulator:
                 k = 1
                 while t < b - 1e-13:
                     tnext = a + k * (b - a) / n
-                    y_new, aux_new = step(t, y, tnext - t, eng)
+                    h_step = tnext - t
+                    y_new, aux_new, aux_mid, y_mid = step(t, y, h_step, eng)
                     if flags["fair"] and altitude(y) < R.fairing_h <= altitude(y_new):
-                        he = locate(t, y, tnext - t, eng, lambda s: altitude(s) >= R.fairing_h)
-                        y_e, aux_e = step(t, y, he, eng)
+                        he = locate(t, y, h_step, eng, lambda s_: altitude(s_) >= R.fairing_h)
+                        y_e, aux_e, _, _ = step(t, y, he, eng)
                         t, y = t + he, y_e
                         flags["fair"] = False
                         res.tl["fair"] = t
-                        track(t, aux_e)
+                        track(t, aux_e, y_e)
                         res.events.append(dict(name=EV_FAIR, t=t, y=y_e, dm=R.fairing_mass))
                         y = y_e[:6] + (y_e[6] - R.fairing_mass,)
                         if rec_on:
@@ -319,12 +417,13 @@ class Simulator:
                             rec(t, y, eng)
                         continue
                     if stop_meco and y[6] > m_meco >= y_new[6]:
-                        he = locate(t, y, tnext - t, eng, lambda s: s[6] <= m_meco)
-                        y_e, aux_e = step(t, y, he, eng)
-                        track(t + he, aux_e)
+                        he = locate(t, y, h_step, eng, lambda s_: s_[6] <= m_meco)
+                        y_e, aux_e, _, _ = step(t, y, he, eng)
+                        track(t + he, aux_e, y_e)
                         return t + he, y_e, "meco"
+                    track(t + 0.5 * h_step, aux_mid, y_mid)
                     t, y = tnext, y_new
-                    track(t, aux_new)
+                    track(t, aux_new, y_new)
                     if rec_on and k == n and (any(abs(b - g) < 1e-9 for g in grid) or (rec_end and b >= t1 - 1e-12)):
                         rec(t, y, eng)                           # 记录行在真实末端状态上重算辅助量
                     k += 1

@@ -30,7 +30,12 @@ LAYOUTS = {
     "P13Y0": dict(s1=4, b1=(0.5,), c2=(0.5,), b2=(0.5,), psi=False),
     "P14Y3": dict(s1=5, b1=(0.5,), c2=(0.5,), b2=(), psi=True),
     "P15Y3": dict(s1=5, b1=(0.5,), c2=(0.5,), b2=(0.5,), psi=True),
+    # 带 "节流斗" (跨声速 / 最大动压段降推) 的布局: 只能满足宽松读法 (程序表行数超过 12)
+    "P13Y0T": dict(s1=4, b1=(0.5,), c2=(0.5,), b2=(0.5,), psi=False, tq=True),
+    "P13Y3T": dict(s1=4, b1=(0.5,), c2=(0.5,), b2=(0.5,), psi=True, tq=True),
+    "P15Y3T": dict(s1=5, b1=(0.5,), c2=(0.5,), b2=(0.5,), psi=True, tq=True),
 }
+TQ_HALF = 8.0                                                # 节流斗的半宽 s: (tq - 8, 1.0) -> (tq, eq) -> (tq + 8, 1.0)
 _S1_TKEYS = ("t1", "dt2", "dt3", "dt4", "dt5")              # 一级自由节点: 首节点时刻与其后的时间增量
 _S1_KEYS = ("p1", "p2", "p3", "p3b", "p3c")                 # 对应的俯仰角
 _MID = dict(p_b1="b1", p_c="c2", p_b2="b2")                 # 相位中段节点
@@ -52,7 +57,8 @@ _VAL = dict(p1=(50.0, 90.0, 0.01, 10.0), p2=(0.0, 90.0, 0.01, 10.0), p3=(-10.0, 
             p_end1=(-15.0, 30.0, 0.01, 10.0), p_c=(-30.0, 30.0, 0.01, 5.0), p_r=(-30.0, 30.0, 0.01, 5.0),
             p_b2=(-30.0, 30.0, 0.01, 5.0), p_f=(-30.0, 30.0, 0.01, 5.0),
             y_e1=(-8.0, 8.0, 0.01, 2.0), y_r=(-12.0, 20.0, 0.01, 5.0), y_f=(-12.0, 20.0, 0.01, 5.0),
-            ta=(20.0, 151.0, 0.02, 10.0), eb=(0.52, 1.0, 1e-4, 0.05))
+            ta=(20.0, 151.0, 0.02, 10.0), eb=(0.52, 1.0, 1e-4, 0.05),
+            tq=(25.0, 110.0, 0.02, 5.0), eq=(0.52, 1.0, 1e-4, 0.05))   # 节流斗: 中心时刻 s 与深度
 
 LAYOUT = None
 SPEC = []
@@ -74,6 +80,8 @@ def use_layout(name):
             spec.append((key,) + _VAL[key])
     spec += [(k,) + _VAL[k] for k in _PSI_SETS[lay["psi"]]]
     spec += [("ta",) + _VAL["ta"], ("eb",) + _VAL["eb"]]      # 一级节流斜坡起点 s 与末端节流比
+    if lay.get("tq"):
+        spec += [("tq",) + _VAL["tq"], ("eq",) + _VAL["eq"]]
     LAYOUT, SPEC = dict(lay, name=name), spec
     NAMES = [s[0] for s in SPEC]
     INDEX = {n: i for i, n in enumerate(NAMES)}
@@ -107,8 +115,10 @@ def to_program(x):
     phi = tuple((( "ABS", node_time(a, u, None, x)) if a[0] == "T" else (a, u)) + (90.0 if k is None else v[k],)
                 for k, a, u in phi_nodes)                     # 一级自由节点直接给出绝对时刻, 其余挂时序锚点
     psi = tuple((a, u, v[k]) for a, u, k in psi_nodes) or None
-    return Program(phi=phi, tb1=v["tb1"], tcoast=v["tcoast"], psi=psi,
-                   thr1=(("ABS", v["ta"], 1.0), ("ABS", TB, v["eb"])), thr2=None)
+    thr1 = [("ABS", v["ta"], 1.0), ("ABS", TB, v["eb"])]
+    if LAYOUT.get("tq"):                                   # 最大动压段降推, 之后回到满推
+        thr1 = [("ABS", v["tq"] - TQ_HALF, 1.0), ("ABS", v["tq"], v["eq"]), ("ABS", v["tq"] + TQ_HALF, 1.0)] + thr1
+    return Program(phi=phi, tb1=v["tb1"], tcoast=v["tcoast"], psi=psi, thr1=tuple(thr1), thr2=None)
 
 
 def fit_values(x, tl, target_phi, target_psi=None, windows=None, step=0.25):

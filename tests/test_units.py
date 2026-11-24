@@ -159,7 +159,7 @@ def test_simulator(sim, dp):
     nodes = tuple(("ABS", float(r["T[s]"]), float(r["PHI[deg]"])) for r in csv.DictReader(open(dp.baseline_program, encoding="utf-8")))
     prog = simulate.Program(phi=nodes, tb1=166.19, tcoast=352.13)
     out = {}
-    for dt in (0.1, 0.25, 0.5, 1.0):
+    for dt in (0.05, 0.1, 0.25, 0.5, 1.0):
         out[dt] = sim.fly(prog, 8214.70, 42.94, dt=dt, s1_glimit=4.0)
     fine, coarse = out[0.1].endpoint(), out[0.5].endpoint()
     check("积分: 步长 0.5 s 与 0.1 s 的终端差 < 1 m / 0.01 m/s",
@@ -167,6 +167,10 @@ def test_simulator(sim, dp):
           "dh = %.3f m, dV = %.5f m/s, dgam = %.5f deg" % (coarse[0] - fine[0], coarse[1] - fine[1], coarse[2] - fine[2]))
     check("积分: 步长 0.25 s 与 0.1 s 的终端差 < 0.5 m / 0.005 m/s",
           abs(out[0.25].endpoint()[0] - fine[0]) < 0.5 and abs(out[0.25].endpoint()[1] - fine[1]) < 0.005)
+    dq = max(abs(out[k].met["qmax"] - out[0.05].met["qmax"]) for k in (0.1, 0.25, 0.5)) / 1e3
+    da = max(abs(out[k].met["alp_tr"] - out[0.05].met["alp_tr"]) for k in (0.1, 0.25, 0.5))
+    check("峰值估计: 动压峰值在步长 0.05~0.5 s 间一致 (< 0.01 kPa)", dq < 0.01, "最大差 %.4f kPa" % dq)
+    check("峰值估计: 跨声速攻角峰值在步长 0.05~0.5 s 间一致 (< 0.005 度)", da < 0.005, "最大差 %.5f 度" % da)
     check("质量: 收支闭合误差 < 0.1 kg", all(abs(r.met["mass_err"]) < 0.1 for r in out.values()),
           "max |dm| = %.2e kg" % max(abs(r.met["mass_err"]) for r in out.values()))
     # 开环模式: 节点全部作为断点, 质量被 RK4 精确积分, t_meco/t_f 由闭式反解

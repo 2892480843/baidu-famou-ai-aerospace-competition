@@ -35,6 +35,9 @@ SEG_LIMITS = ("q", "alp", "alp_tr", "rate", "ny", "nx1", "nx2")
 N_EQ = 4
 TRIM_POOL = ("tcoast", "tb1", "p_end1", "p_r", "p_f")      # 内层配平分量的候选池 (载荷、方位角必选, 再从中选两个)
 MAX_TIGHTEN_STEPS = 4          # 过程约束限值从 "起点可行" 收紧到内缩限值所用的级数 (最多)
+# 回退量: 最后把各内缩限值再收紧这个比例做一轮短迭代, 使求解器的数值残差和粗细步长之间的峰值估计残差
+# (动压 ~1e-5, 跨声速攻角 ~1e-3) 都落在内缩限值以内
+BACKOFF = dict(q=2e-4, alp=2e-4, alp_tr=1e-3, rate=1e-3, nx1=2e-4, nx2=1e-3, ny=1e-3)
 
 
 def residuals(endpoint, target):
@@ -59,7 +62,8 @@ class Problem:
         self.step = design.fd_steps(fixed)
         self.scale = design.scales()                  # 优化在 x / scale 的归一化空间里进行
         lay = design.LAYOUT
-        self.n_seg = 8 + lay["s1"] + len(lay["b1"]) + len(lay["c2"]) + len(lay["b2"])   # 节点区间数
+        self.n_seg = (8 + lay["s1"] + len(lay["b1"]) + len(lay["c2"]) + len(lay["b2"])   # 节点区间数
+                      + (3 if lay.get("tq") else 0))                                  # 节流斗再加 3 个节点
         self.n_in = self.n_seg * len(SEG_KEYS) + 1
         self.cache = {}
         self.n_runs = 0
@@ -320,7 +324,7 @@ def violation(ev, x, tight=None, fixed=(), dt=0.5, dt_coast=5.0):
     return float(max(0.0, -min(prob.margins(d["segs"], x, d["tl"])))), d
 
 
-def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=1e-3, backoff_iter=40, verbose=False, label="",
+def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=BACKOFF, backoff_iter=40, verbose=False, label="",
           trim_names=None):
     """求解一个设计点: 选配平分量 -> 牛顿配平 -> 过程约束限值逐级收紧的外层 SLSQP -> 回退 -> 终态配平.
 
@@ -337,10 +341,12 @@ def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=1e-3, bac
     log = []
 
     def run(fac, maxiter_i, x_start, name):
-        rp = ReducedProblem(ev, fixed=fixed, tight={k: v * fac for k, v in TIGHT.items()}, dt=dt, dt_coast=dt_coast,
-                            trim_names=trim_names)
+        """fac 为限值放大倍数 (标量) 或各分量的回退比例 (字典)."""
+        tight = {k: v * fac for k, v in TIGHT.items()} if np.isscalar(fac) else {k: v * (1.0 - fac[k]) for k, v in TIGHT.items()}
+        rp = ReducedProblem(ev, fixed=fixed, tight=tight, dt=dt, dt_coast=dt_coast, trim_names=trim_names)
         x_out, info = solve_reduced(rp, x_start, maxiter=maxiter_i, verbose=verbose, label="%s %s" % (label, name))
-        log.append(dict(stage=name, factor=fac, success=info["success"], message=info["message"], nit=info["nit"],
+        log.append(dict(stage=name, factor=(fac if np.isscalar(fac) else float(np.mean(list(fac.values())))),
+                        success=info["success"], message=info["message"], nit=info["nit"],
                         seconds=info["seconds"], payload=info["payload"], min_ineq=info["min_ineq"], trim_res=info["trim_res"]))
         if verbose:
             print("  [%s %s] 载荷=%.3f nit=%d %.1fs 终点: 配平残差 %.1e 最小裕度 %+.5f  %s" % (
@@ -352,8 +358,8 @@ def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=1e-3, bac
     for fac in stage_factors(ev.run([x], dt=dt, dt_coast=dt_coast)[0]):
         x_new, feas = run(fac, maxiter, x, "限值x%.3f" % fac)
         x = feas if feas is not None else x_new
-    if backoff > 0.0:
-        x_b, feas_b = run(1.0 - backoff, backoff_iter, x, "回退")
+    if backoff:
+        x_b, feas_b = run(backoff, backoff_iter, x, "回退")
         cands = [x, x_b] + ([feas_b] if feas_b is not None else [])
         scored = [(violation(ev, c, dt=dt, dt_coast=dt_coast)[0], -float(c[0]), k) for k, c in enumerate(cands)]
         x = cands[min(scored)[2]]                   # 越界最小者优先, 其次载荷大者
