@@ -1,0 +1,14 @@
+layout,n_phi,n_psi,n_rows,k_phi,k_psi,tb1,tcoast,tf,payload,feasible,violations,active,design
+P10Y0,10,0,12,10,0,193.000,943.00,1311.71,9788.929,True,,qmax+alp_max+alp_tr+nx1,P10Y0.json
+P10Y2,10,2,12,10,4,193.000,948.36,1317.06,9803.095,True,,qmax+alp_max+alp_tr+nx1,P10Y2.json
+P11Y0,11,0,13,11,0,193.000,947.35,1316.05,9791.009,True,,qmax+alp_tr+nx1,P11Y0.json
+P12Y0,12,0,14,12,0,193.000,947.45,1316.15,9791.010,True,,qmax+alp_tr+nx1,P12Y0.json
+P12Y3,11,3,13,11,4,193.000,954.21,1322.91,9805.338,True,,qmax+alp_tr+nx1,P12Y3.json
+P13Y0,13,0,15,13,0,193.000,947.43,1316.14,9791.006,True,,qmax+alp_tr+nx1,P13Y0.json
+P13Y3T,13,3,18,13,4,193.000,957.16,1327.55,9834.549,True,,qmax+nx1,P13Y3T.json
+P15Y3,14,3,16,14,4,193.000,955.30,1324.00,9805.625,True,,qmax+alp_tr+nx1,P15Y3.json
+P8Y0,8,0,10,8,0,193.000,942.24,1310.95,9777.168,True,,qmax+alp_max+alp_tr+nx1,P8Y0.json
+P8Y2,8,2,10,8,4,193.000,948.57,1317.28,9791.036,True,,qmax+alp_max+alp_tr+nx1,P8Y2.json
+P8Y2T,8,2,12,8,4,193.000,943.30,1314.42,9756.617,True,,qmax+alp_max+alp_tr+nx1,P8Y2T.json
+P9Y0,9,0,11,9,0,193.000,941.30,1310.01,9785.373,True,,qmax+alp_max+alp_tr+nx1,P9Y0.json
+P9Y3,9,3,11,9,4,193.000,949.49,1318.20,9800.130,True,,qmax+alp_max+nx1,P9Y3.json
