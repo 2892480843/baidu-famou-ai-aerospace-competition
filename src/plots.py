@@ -15,15 +15,14 @@ G0 = 9.80665
 
 
 def setup():
+    """Agg 后端 + 中文字体 (与报告同一套: 优先随代码附带的思源黑体子集, 其次系统字体) + 数学字体. 返回 pyplot."""
     import matplotlib
     matplotlib.use("Agg")
+    from . import report
+    if not report._FONTS_READY:
+        report.setup_fonts()
+        report._FONTS_READY = True
     import matplotlib.pyplot as plt
-    from matplotlib import font_manager
-    have = {f.name for f in font_manager.fontManager.ttflist}
-    prefer = ["PingFang SC", "Heiti SC", "Source Han Sans SC", "Songti SC", "Arial Unicode MS", "DejaVu Sans"]
-    plt.rcParams["font.sans-serif"] = [f for f in prefer if f in have] or ["DejaVu Sans"]
-    plt.rcParams["font.family"] = "sans-serif"
-    plt.rcParams["axes.unicode_minus"] = False
     plt.rcParams["figure.dpi"] = 130
     plt.rcParams["savefig.bbox"] = "tight"
     return plt
