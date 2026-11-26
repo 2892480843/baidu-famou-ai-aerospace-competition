@@ -2,6 +2,7 @@
 
 接口同时供本地优化器与命令行使用: python -m src.evaluate design.json [数据包目录]
 """
+import dataclasses
 import json
 import multiprocessing as mp
 import os
@@ -22,22 +23,29 @@ MET_KEYS = ("qmax", "alp_tr", "alp_max", "nx1", "nx2", "nymax", "nzmax", "alp_ra
 INK = dict(qmax="q", alp_max="alp", alp_tr="alp_tr", nx1="nx1", nx2="nx2", nymax="ny", alp_rate="rate")
 
 _SIM = None
-_PACK = None
+_ROOT = None
 
 
-def _init_worker(pack, layout):
-    global _SIM, _PACK
+def make_simulator(pack, layout="P8Y2", override=None):
+    """新建一个积分器. override: 对火箭参数的改动 {字段: 新值} (敏感性分析用), 不碰当前进程的单例."""
     design.use_layout(layout)
-    _PACK = params.DataPack(Path(pack))
-    rocket, _ = _PACK.load()
-    _SIM = simulate.Simulator(rocket, aero.AeroTable.load(_PACK.aero_table))
+    dp = params.DataPack(Path(pack))
+    rocket, _ = dp.load()
+    if override:
+        rocket = dataclasses.replace(rocket, **override)
+    return simulate.Simulator(rocket, aero.AeroTable.load(dp.aero_table))
+
+
+def _init_worker(pack, layout, override=None):
+    global _SIM, _ROOT
+    _SIM, _ROOT = make_simulator(pack, layout, override), str(pack)
 
 
 def get_simulator(pack, layout="P8Y2"):
     """当前进程的积分器单例 (主进程用); 同时选定设计布局."""
-    global _SIM, _PACK
+    global _SIM, _ROOT
     design.use_layout(layout)
-    if _SIM is None or _PACK.root != Path(pack):
+    if _SIM is None or _ROOT != str(pack):
         _init_worker(pack, layout)
     return _SIM
 
@@ -70,16 +78,19 @@ def _fly_task(args):
 class Evaluator:
     """并行评估器: workers 个子进程, 每个持有一份积分器与同一设计布局."""
 
-    def __init__(self, pack, layout="P8Y2", workers=None):
+    def __init__(self, pack, layout="P8Y2", workers=None, override=None):
+        """override: 对火箭参数的改动 {字段: 新值} (敏感性分析用), 主进程与各工作进程同样生效."""
         design.use_layout(layout)
         self.pack, self.layout = str(pack), layout
+        self.override, self.sim = (dict(override) if override else None), None
         self.workers = workers or max(1, min(8, (os.cpu_count() or 2) - 2))
         if mp.parent_process() is not None:          # 子进程内不建池 (spawn 模式下脚本顶层被重复执行时防止递归派生)
             self.workers = 1
         self.pool = None
         self.n_eval = 0
         if self.workers > 1:
-            self.pool = mp.get_context("spawn").Pool(self.workers, initializer=_init_worker, initargs=(self.pack, layout))
+            self.pool = mp.get_context("spawn").Pool(self.workers, initializer=_init_worker,
+                                                     initargs=(self.pack, layout, self.override))
 
     def run(self, xs, **kw):
         """批量评估设计向量列表 -> digest 列表 (顺序与输入一致)."""
@@ -87,12 +98,13 @@ class Evaluator:
         self.n_eval += len(xs)
         if self.pool is not None:
             return self.pool.map(_fly_task, [(x, kw) for x in xs], chunksize=1)
-        sim = get_simulator(self.pack, self.layout)
-        return [_fly_and_digest(sim, x, kw) for x in xs]
+        if self.sim is None or self.override is not None:
+            self.sim = make_simulator(self.pack, self.layout, self.override)
+        return [_fly_and_digest(self.sim, x, kw) for x in xs]
 
     def fly(self, x, **kw):
         """单线程完整积分 (导出、出图用), 返回 simulate.Result."""
-        sim = get_simulator(self.pack, self.layout)
+        sim = get_simulator(self.pack, self.layout) if self.override is None else make_simulator(self.pack, self.layout, self.override)
         return sim.fly(design.to_program(x), float(x[0]), float(x[1]), **kw)
 
     def close(self):

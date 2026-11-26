@@ -38,9 +38,10 @@ def main(pkg, out_json):
     rocket, _ = dp.load()
     sim = simulate.Simulator(rocket, aero.AeroTable.load(dp.aero_table))
     nodes = tuple(("ABS", float(r["T[s]"]), float(r["PHI[deg]"])) for r in read_csv(dp.baseline_program))
-    prog = simulate.Program(phi=nodes, tb1=166.19, tcoast=352.13)
-    res = sim.fly(prog, 8214.70, 42.94, dt=0.25, s1_glimit=4.0)                     # G1 条件: dt = 0.25 s
-    full = sim.fly(prog, 8214.70, 42.94, dt=0.1, dt_coast=0.1, record=0.5, s1_glimit=4.0)   # 记录行用于逐列对数
+    b = params.BASELINE
+    prog = simulate.Program(phi=nodes, tb1=b["tb1"], tcoast=b["tcoast"])
+    res = sim.fly(prog, b["mpl"], b["az"], dt=0.25, s1_glimit=4.0)                     # G1 条件: dt = 0.25 s
+    full = sim.fly(prog, b["mpl"], b["az"], dt=0.1, dt_coast=0.1, record=0.5, s1_glimit=4.0)   # 记录行用于逐列对数
     assert res.ok and full.ok, res.reason
 
     # ---- 事件时刻 ----

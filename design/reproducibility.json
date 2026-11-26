@@ -1,0 +1,172 @@
+{
+ "kind": "two_runs",
+ "method": "本机两次从零优化 (并行 8 进程) 得到的候选设计逐位比较",
+ "machine": "Apple M5（10 核）",
+ "items": 40,
+ "mismatch": 0,
+ "differing": [],
+ "detail": [
+  {
+   "tag": "de_check",
+   "identical": true
+  },
+  {
+   "tag": "peak_free",
+   "identical": true
+  },
+  {
+   "tag": "tb1_166.19",
+   "identical": true
+  },
+  {
+   "tag": "tb1_178.00",
+   "identical": true
+  },
+  {
+   "tag": "tb1_186.00",
+   "identical": true
+  },
+  {
+   "tag": "tb1_191.00",
+   "identical": true
+  },
+  {
+   "tag": "tb1_193.50",
+   "identical": true
+  },
+  {
+   "tag": "tb1_194.50",
+   "identical": true
+  },
+  {
+   "tag": "tb1_195.00",
+   "identical": true
+  },
+  {
+   "tag": "tb1_195.10",
+   "identical": true
+  },
+  {
+   "tag": "tb1_195.20",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_102.96",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_1100.00",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_111.95",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_113.45",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_116.25",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_118.70",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_123.95",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_1248.95",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_125.00",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_1259.02",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_1279.16",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_129.38",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_1319.44",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_135.94",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_1400.00",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_142.50",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_160.00",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_205.00",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_250.00",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_301.06",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_352.13",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_40.00",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_500.00",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_700.00",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_81.97",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_87.97",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_90.00",
+   "identical": true
+  },
+  {
+   "tag": "tcoast_900.00",
+   "identical": true
+  },
+  {
+   "tag": "tolerance_corners",
+   "identical": true
+  }
+ ],
+ "reference": "results/run_a/candidates",
+ "test": "results/run_b/candidates"
+}

@@ -11,7 +11,7 @@ import csv
 
 import numpy as np
 
-from . import design
+from . import design, params
 from .program import Piecewise
 
 # 一级自由节点的缺省时刻 (秒), 按节点数
@@ -69,7 +69,8 @@ def project(layout, tl, target_phi, target_psi=None, base=None, s1_times=None):
     return x
 
 
-def from_baseline(pack, layout, tb1=166.19, tcoast=352.13, mpl=8214.7, az=42.94, s1_times=None):
+def from_baseline(pack, layout, tb1=params.BASELINE["tb1"], tcoast=params.BASELINE["tcoast"], mpl=params.BASELINE["mpl"],
+                 az=params.BASELINE["az"], s1_times=None):
     """把基准飞行程序投影到布局 layout. 返回 (设计向量, 时序)."""
     rows = list(csv.DictReader(open(pack.baseline_program, encoding="utf-8")))
     tn = [float(r["T[s]"]) for r in rows]

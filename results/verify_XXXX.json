@@ -1,0 +1,194 @@
+{
+ "passed": true,
+ "checks": [
+  {
+   "check": "traj: UTF-8 无 BOM、英文逗号、列名列序与表头逐字一致、各行列数一致、全部可解析",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "orbit: UTF-8 无 BOM、英文逗号、列名列序与表头逐字一致、各行列数一致、全部可解析",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "program: UTF-8 无 BOM、英文逗号、列名列序与表头逐字一致、各行列数一致、全部可解析",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "events: 表头逐字一致、各行列数一致",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "发射方位角: 由 traj 表尾追加列 A0[deg] 给出 (或由 --az 给出)",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "events: 8 个事件齐全、按发生时刻升序、序号 1~8",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "traj: 时间非降、首行 t=0、不同时刻的相邻间隔 ≤ 0.5 s、末行 t 等于 orbit 表的终端时刻",
+   "passed": true,
+   "detail": "最大间隔 0.500 s, t_f = 1607.532 s, 共 3225 行"
+  },
+  {
+   "check": "traj: 包含事件表的全部时刻 (误差 < 1e-3 s)",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "traj: 抛离质量的两个事件处同一时刻各有两行 (抛离前、后), 其余时刻无重复行",
+   "passed": true,
+   "detail": "重复时刻: [np.float64(163.289459), np.float64(224.269545)]"
+  },
+  {
+   "check": "时序: 一级关机至级间分离 4 s、级间分离至二级一次点火 6 s、抛罩高度 100 km",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "program: 节点时刻严格递增、覆盖 [0, t_f]",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "program: 节流比落在 52%~100%%",
+   "passed": true,
+   "detail": "Thr ∈ [0.6951, 1.0000]"
+  },
+  {
+   "check": "program: 程序角节点数 (宽松读法: 两通道非共线节点合计) ≤ 12",
+   "passed": true,
+   "detail": "俯仰 8 + 偏航 4 = 12"
+  },
+  {
+   "check": "program: 程序表行数 (严格读法: 各通道共用节点时刻) ≤ 12",
+   "passed": true,
+   "detail": "共 10 行"
+  },
+  {
+   "check": "program: 与 traj 的 PHI / PSI 列自洽 (节点间线性插值, < 1e-3 度)",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "traj: 位置速度列之外的各列由前 7 列与程序角复算一致 (差值在输出位数的舍入传播以内)",
+   "passed": true,
+   "detail": "最大偏差 VI[m/s] 为容差的 0.77 倍"
+  },
+  {
+   "check": "traj: 法向过载 NY 的幅值与复算一致 (符号约定见报告)",
+   "passed": true,
+   "detail": "max|NY| = 0.1180 g"
+  },
+  {
+   "check": "质量: 一级耗量 = 可用推进剂 (差 < 1 kg)",
+   "passed": true,
+   "detail": "340000.002 kg 对 340000.0 kg"
+  },
+  {
+   "check": "质量: 二级两次点火耗量 = 可用推进剂 (耗尽关机, 无剩余; 差 < 1 kg)",
+   "passed": true,
+   "detail": "63000.000 kg 对 63000.0 kg"
+  },
+  {
+   "check": "质量: M 列与程序表的节流积分、事件抛离量自洽 (逐行 < 0.05 kg, 总闭合 < 1 kg)",
+   "passed": true,
+   "detail": "逐行最大偏差 0.0053 kg, 总闭合 -0.0022 kg"
+  },
+  {
+   "check": "events: 各事件的高度、速度、弹道倾角、抛离前质量与抛离量同 traj 一致",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "终端: 四项入轨条件 (高度 ±10 km、速度 ±50 m/s、弹道倾角 ±0.5 度、倾角 ±0.5 度)",
+   "passed": true,
+   "detail": "h = 500000.0 m, V = 7612.6000 m/s, gam = -0.0000 deg, inc = 55.0000 deg"
+  },
+  {
+   "check": "orbit: 与末行位置速度复算的轨道根数一致",
+   "passed": true,
+   "detail": "e = 0.000002, hp = 499.970 km, ha = 500.000 km"
+  },
+  {
+   "check": "过程约束: 动压 ≤ 40 kPa",
+   "passed": true,
+   "detail": "39.7887 kPa"
+  },
+  {
+   "check": "过程约束: 跨声速段 (Ma 0.8~1.4) 攻角 ≤ 3 度",
+   "passed": true,
+   "detail": "2.6833 度"
+  },
+  {
+   "check": "过程约束: 其余段攻角 ≤ 8 度 (全程)",
+   "passed": true,
+   "detail": "7.4538 度"
+  },
+  {
+   "check": "过程约束: 一级段轴向过载 ≤ 4 g",
+   "passed": true,
+   "detail": "3.9788 g"
+  },
+  {
+   "check": "过程约束: 二级段轴向过载 ≤ 12 g",
+   "passed": true,
+   "detail": "6.1387 g"
+  },
+  {
+   "check": "过程约束: 法向过载 ≤ 2 g",
+   "passed": true,
+   "detail": "0.1180 g"
+  },
+  {
+   "check": "控制约束: 攻角变化率 (ALP 列逐差) ≤ 5 度/s",
+   "passed": true,
+   "detail": "0.6550 度/s"
+  },
+  {
+   "check": "重放: 由程序表与数据包独立积分, 事件时刻与事件表一致 (< 0.01 s)",
+   "passed": true,
+   "detail": "一级关机差 -0.0000 s, 入轨差 +0.0000 s"
+  },
+  {
+   "check": "重放: 与 traj 逐行对比 (位置 < 10 m、速度 < 0.01 m/s、质量 < 0.05 kg)",
+   "passed": true,
+   "detail": "最大位置差 0.252 m, 速度差 0.00044 m/s, 质量差 0.0053 kg"
+  }
+ ],
+ "metrics": {
+  "azimuth_deg": 45.15655811,
+  "program_rows": 10,
+  "nodes_phi": 8,
+  "nodes_psi": 4,
+  "downrange_max_km": 9970.249312658912,
+  "payload_kg": 9943.419999999998,
+  "used_stage1_kg": 340000.0023578021,
+  "used_stage2_kg": 62999.99980799998,
+  "mass_closure_kg": -0.0021658021141774952,
+  "q_kPa": 39.7887,
+  "alp_max_deg": 7.4538,
+  "alp_transonic_deg": 2.6833,
+  "alp_rate_deg_s": 0.6549999999999994,
+  "nx_stage1_g": 3.9788,
+  "nx_stage2_g": 6.1387,
+  "ny_abs_g": 0.118,
+  "constraint_margin_pct": {
+   "q_kPa": 0.5282500000000079,
+   "alp_max_deg": 6.827499999999997,
+   "alp_transonic_deg": 10.55666666666667,
+   "alp_rate_deg_s": 86.9,
+   "nx_stage1_g": 0.5299999999999971,
+   "nx_stage2_g": 48.844166666666666,
+   "ny_abs_g": 94.10000000000001
+  },
+  "replay_max_pos_m": 0.25231508400570996,
+  "replay_max_vel_m_s": 0.00043931696935369267
+ }
+}

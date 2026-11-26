@@ -42,6 +42,7 @@ RADIUS = 0.3          # 信赖域初始半径: 外层变量一轮最多走多少
 RADIUS_MAX = 2.5      # 信赖域半径上限 (再大就不构成限制: 各分量的取值范围一般为 3 ~ 4 个归一化单位)
 EPOCH_ITER, EPOCH_MAX = 6, 60     # 每轮 SLSQP 的迭代上限: 初始值与上限 (没碰到信赖域边界时逐轮加倍)
 LOST_ITER = 5         # 连续多少次迭代内层配平都失败就放弃本轮, 退回迭代历史里最好的可行点
+STALL, STALL_TOL = 10, 0.15      # 停滞判据: 连续 STALL 轮载荷极差小于 STALL_TOL (kg) 且可行时提前结束
 
 
 def residuals(endpoint, target):
@@ -206,10 +207,11 @@ def jac_cond(js):
     return float(np.linalg.cond(j))
 
 
-def choose_trim(ev, x, fixed=(), dt=0.5, dt_coast=5.0, pool=TRIM_POOL):
+def choose_trim(ev, x, fixed=(), dt=0.5, dt_coast=5.0, pool=TRIM_POOL, target=None):
     """选出内层配平用的 4 个设计分量: 载荷、方位角必选, 再从候选池 (未被固定的) 里选两个,
     使终端残差对这 4 个分量的雅可比在尺度归一后条件数最小. 返回 (分量名元组, 条件数)."""
     x = np.asarray(x, float)
+    tgt = TARGET if target is None else target
     cand = ["mpl", "az"] + [n for n in pool if n not in fixed]
     idx = [design.INDEX[n] for n in cand]
     steps = np.array([design.SPEC[i][3] for i in idx]) * 5.0
@@ -219,7 +221,7 @@ def choose_trim(ev, x, fixed=(), dt=0.5, dt_coast=5.0, pool=TRIM_POOL):
         xp[i] += h
         xm[i] -= h
         pts += [xp, xm]
-    rr = np.array([residuals(d["endpoint"], TARGET) if d.get("ok") else np.full(N_EQ, 1e3)
+    rr = np.array([residuals(d["endpoint"], tgt) if d.get("ok") else np.full(N_EQ, 1e3)
                    for d in ev.run(pts, dt=dt, dt_coast=dt_coast)])
     jac = np.array([(rr[2 * k] - rr[2 * k + 1]) / (2.0 * steps[k]) for k in range(len(cand))]).T
     sc = np.array([design.SCALE[i] for i in idx])
@@ -239,9 +241,10 @@ class ReducedProblem:
     相同的 z 只评估一次 (缓存), 所以配平分量取最近一次配平结果作热启动不影响可复现性: 求解路径确定.
     """
 
-    def __init__(self, evaluator, fixed=(), tight=None, dt=0.5, dt_coast=5.0, trim_names=("mpl", "az", "tcoast", "p_end1")):
+    def __init__(self, evaluator, fixed=(), tight=None, dt=0.5, dt_coast=5.0, trim_names=("mpl", "az", "tcoast", "p_end1"),
+                 target=None):
         self.ev, self.trim_names = evaluator, tuple(trim_names)
-        self.prob = Problem(evaluator, fixed=fixed, tight=tight, dt=dt, dt_coast=dt_coast)
+        self.prob = Problem(evaluator, fixed=fixed, tight=tight, dt=dt, dt_coast=dt_coast, target=target)
         free_idx = np.where(self.prob.free)[0]
         pos = {int(i): k for k, i in enumerate(free_idx)}
         self.w_idx = np.array([design.INDEX[n] for n in self.trim_names])
@@ -266,7 +269,7 @@ class ReducedProblem:
             if self.x_last is not None:                  # 配平分量从上一次的配平结果出发
                 x[self.w_idx] = self.x_last[self.w_idx]
             x, res, _ = trim(self.ev, x, names=self.trim_names, dt=self.prob.dt,
-                             dt_coast=self.prob.dt_coast, tol=1e-5, max_iter=8)         # 收敛足够紧, 目标才光滑
+                             dt_coast=self.prob.dt_coast, tol=1e-5, max_iter=8, target=self.prob.target)   # 收敛足够紧, 目标才光滑
             self.x_last = x
             f, eq, g = self.prob.at(x)
             self.cache[key] = (f + 100.0 * max(0.0, res - 1e-4), g, x, res)           # 配平不到位时加罚
@@ -286,7 +289,7 @@ class _Stagnant(Exception):
     """提前结束 SLSQP 的两种情形: 载荷停滞 (可行且不再变化) / 内层配平连续失败 (迭代点已无意义)."""
 
 
-def solve_reduced(rp, x0, maxiter=150, ftol=1e-10, verbose=False, label="", stall=10, stall_tol=0.15):
+def solve_reduced(rp, x0, maxiter=150, ftol=1e-10, verbose=False, label="", stall=STALL, stall_tol=STALL_TOL):
     """在降维问题上从 x0 出发做外层优化. 返回 (x, 诊断字典).
 
     SLSQP 分轮调用: 每一轮的变量界是以最近一个好点为中心的信赖域 (每个外层变量最多走 RADIUS), 轮末把中心挪到
@@ -392,22 +395,25 @@ def _best_iterate(ev, info, tight, fixed, dt, dt_coast, look=25):
 
 
 def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=BACKOFF, backoff_iter=30, verbose=False, label="",
-          trim_names=None):
+          trim_names=None, target=None, backoff_if_settled=False):
     """求解一个设计点: 选配平分量 -> 牛顿配平 -> 过程约束限值逐级收紧的外层 SLSQP -> 回退 -> 终态配平.
 
     每一级都从上一级的解出发; 起点配平失败 (残差远大于收敛阈值) 时直接返回, 不做外层优化 (调用方据此缩短延续步长).
     回退: 最后把限值再收紧 backoff 做一轮短迭代, 使数值残差 (1e-5 量级) 也落在内缩限值以内; 回退的终点不满足
     回退限值时, 在回退阶段 (其次主阶段) 的迭代历史里取满足限值的载荷最大的迭代点.
+    target 给定时按它配平与判终端残差 (缺省为名义入轨点), 用于目标高度 / 倾角、容差角点的敏感性分析.
+    backoff_if_settled: 主阶段终点还没收敛时不收紧限值, 改为按内缩限值再解一轮 (敏感性分析用, 起点离改动后的可行域远).
+    缺省一律回退 —— 主流程的候选设计是按这条路径算出来的, 改它会让存档不再逐位可复现.
     返回 (x, 汇总字典: 配平分量及其条件数, 各阶段记录, 评估摘要).
     """
     lo, hi = np.array(design.bounds()).T
     x = np.clip(np.asarray(x0, float), lo, hi)             # 起点先夹进变量界
     cond = float("nan")
     if trim_names is None:
-        trim_names, cond = choose_trim(ev, x, fixed, dt, dt_coast)
+        trim_names, cond = choose_trim(ev, x, fixed, dt, dt_coast, target=target)
         if verbose:
             print("  [%s] 配平分量 %s, 雅可比条件数 %.1f" % (label, trim_names, cond), flush=True)
-    x, res0, _ = trim(ev, x, names=trim_names, dt=dt, dt_coast=dt_coast)
+    x, res0, _ = trim(ev, x, names=trim_names, dt=dt, dt_coast=dt_coast, target=target)
     log = []
     tight_b = {k: v * (1.0 - backoff[k]) for k, v in TIGHT.items()} if backoff else TIGHT
     if res0 > 1.0:                                   # 起点配平失败: 外层优化没有意义
@@ -417,7 +423,7 @@ def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=BACKOFF, 
     def run(fac, maxiter_i, x_start, name):
         """fac 为限值放大倍数 (标量) 或各分量的回退比例 (字典)."""
         tight = {k: v * fac for k, v in TIGHT.items()} if np.isscalar(fac) else {k: v * (1.0 - fac[k]) for k, v in TIGHT.items()}
-        rp = ReducedProblem(ev, fixed=fixed, tight=tight, dt=dt, dt_coast=dt_coast, trim_names=trim_names)
+        rp = ReducedProblem(ev, fixed=fixed, tight=tight, dt=dt, dt_coast=dt_coast, trim_names=trim_names, target=target)
         x_out, info = solve_reduced(rp, x_start, maxiter=maxiter_i, verbose=verbose, label="%s %s" % (label, name))
         log.append(dict(stage=name, factor=(fac if np.isscalar(fac) else float(np.mean(list(fac.values())))),
                         success=info["success"], message=info["message"], nit=info["nit"], calls=info["calls"],
@@ -434,7 +440,11 @@ def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=BACKOFF, 
         x_new, info_main, feas = run(fac, maxiter, x, "限值x%.3f" % fac)
         x = feas if feas is not None else x_new
     if backoff:
-        x_b, info_b, _ = run(backoff, backoff_iter, x, "回退")
+        # backoff_if_settled: 主阶段终点还不可行时不收紧限值, 再按内缩限值续解一轮; 可行时才回退
+        settled = (not backoff_if_settled) or (info_main is not None and info_main["trim_res"] < 1e-2
+                                               and info_main["min_ineq"] >= -2e-3)
+        x_b, info_b, _ = run(backoff if settled else 1.0, backoff_iter, x, "回退" if settled else "续解")
+        tight_b = {k: v * (1.0 - backoff[k]) for k, v in TIGHT.items()} if settled else TIGHT
         if violation(ev, x_b, tight=tight_b, fixed=fixed, dt=dt, dt_coast=dt_coast)[0] <= 1e-6:
             x = x_b                               # 回退结果满足回退限值: 采用
         else:                                     # 回退没成功: 取迭代历史里满足限值的最好点, 再按越界量 / 载荷择优
@@ -447,7 +457,7 @@ def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=BACKOFF, 
             cands = [x, x_b] + ([pick] if pick is not None else [])
             scored = [(violation(ev, c, fixed=fixed, dt=dt, dt_coast=dt_coast)[0], -float(c[0]), k) for k, c in enumerate(cands)]
             x = cands[min(scored)[2]]
-    x, res1, _ = trim(ev, x, names=trim_names, dt=dt, dt_coast=dt_coast)
+    x, res1, _ = trim(ev, x, names=trim_names, dt=dt, dt_coast=dt_coast, target=target)
     v_end, d_end = violation(ev, x, tight=tight_b, fixed=fixed, dt=dt, dt_coast=dt_coast)
     return x, dict(trim_names=list(trim_names), trim_cond=cond, stages=log, trim_res0=res0, trim_res1=res1,
                    violation=v_end, digest=d_end)

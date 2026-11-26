@@ -43,6 +43,10 @@ def _range(d, sec, key):
     return float(parts[0]), float(parts[1])
 
 
+# 数据包基准算例 (README "基准算例要点"): 回放基准弹道、生成初值时使用
+BASELINE = dict(mpl=8214.70, az=42.94, tb1=166.19, tcoast=352.13)     # 载荷 kg, 发射方位角 deg, 二级一次点火时长 s, 滑行时长 s
+
+
 @dataclass(frozen=True)
 class Rocket:
     """火箭总体、发动机、质量与时序参数 (附录 A), SI 单位, 角度为度."""
