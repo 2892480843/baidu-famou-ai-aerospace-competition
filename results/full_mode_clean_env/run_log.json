@@ -1,0 +1,326 @@
+{
+ "total_seconds": 1830.6055710419896,
+ "steps": [
+  {
+   "step": "单元测试",
+   "seconds": 40.82465950000915,
+   "ok": true,
+   "summary": "合计 69 项, 失败 0 项"
+  },
+  {
+   "step": "基准弹道回放对数",
+   "seconds": 0.09532583301188424,
+   "ok": true
+  },
+  {
+   "step": "优化点 tb1_166.19",
+   "seconds": 11.701930709008593,
+   "payload": 8738.148218714838,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_178.00",
+   "seconds": 4.606297291000374,
+   "payload": 9109.080652028973,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_186.00",
+   "seconds": 4.217805624997709,
+   "payload": 9423.21096293143,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_191.00",
+   "seconds": 8.144977999996627,
+   "payload": 9671.640231317519,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_193.50",
+   "seconds": 9.718856499996036,
+   "payload": 9823.386041381724,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_194.50",
+   "seconds": 8.247392582998145,
+   "payload": 9891.558340819807,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_195.00",
+   "seconds": 13.172674542001914,
+   "payload": 9928.155319108288,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_195.10",
+   "seconds": 14.390728500002297,
+   "payload": 9935.741470575424,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tb1_195.20",
+   "seconds": 6.478474499977892,
+   "payload": 9943.419300582604,
+   "feasible": true
+  },
+  {
+   "step": "优化点 peak_free",
+   "seconds": 21.79089954099618,
+   "payload": 9940.505796518779,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_1100.00",
+   "seconds": 29.567850791005185,
+   "payload": 9896.652647700603,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_900.00",
+   "seconds": 29.930203458992764,
+   "payload": 9780.188263919614,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_700.00",
+   "seconds": 42.437973708001664,
+   "payload": 9599.060859505016,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_500.00",
+   "seconds": 35.88733670802321,
+   "payload": 9284.010016150069,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_352.13",
+   "seconds": 35.163676916010445,
+   "payload": 8850.136807067956,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_250.00",
+   "seconds": 2.501631167018786,
+   "payload": 8122.90005646184,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_301.06",
+   "seconds": 30.73837433400331,
+   "payload": 8613.308992818254,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_250.00",
+   "seconds": 38.67345825000666,
+   "payload": 8286.71413384625,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_160.00",
+   "seconds": 2.960524541005725,
+   "payload": 7552.693930559689,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_205.00",
+   "seconds": 37.651581957994495,
+   "payload": 7850.682049827995,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_160.00",
+   "seconds": 43.552233458001865,
+   "payload": 7055.988915677629,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_90.00",
+   "seconds": 32.389041832997464,
+   "payload": 5029.0340622648355,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_125.00",
+   "seconds": 54.44050799999968,
+   "payload": 5352.39705524394,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_142.50",
+   "seconds": 29.69485545801581,
+   "payload": 6508.745853987974,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_90.00",
+   "seconds": 32.75395162499626,
+   "payload": 5199.990113652951,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_116.25",
+   "seconds": 58.38100020799902,
+   "payload": 4530.825433176385,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_129.38",
+   "seconds": 15.40301529201679,
+   "payload": 6361.442063170881,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_135.94",
+   "seconds": 20.006187499995576,
+   "payload": 6204.78447128897,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_40.00",
+   "seconds": 0.7066275000106543,
+   "payload": 4676.740900588843,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_87.97",
+   "seconds": 36.34831504098838,
+   "payload": 3951.1786720285327,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_111.95",
+   "seconds": 31.22082291697734,
+   "payload": 4995.484045608093,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_123.95",
+   "seconds": 50.97820770798717,
+   "payload": 5271.432773836581,
+   "feasible": true
+  },
+  {
+   "step": "优化点 tcoast_40.00",
+   "seconds": 2.9177675409882795,
+   "payload": 4507.8135182738615,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_81.97",
+   "seconds": 54.14878345801844,
+   "payload": 3633.5933244476364,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_102.96",
+   "seconds": 27.626033791981172,
+   "payload": 4756.164359595602,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_113.45",
+   "seconds": 48.65177437500097,
+   "payload": 3975.352382776872,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_118.70",
+   "seconds": 37.928470917016966,
+   "payload": 4371.009011322115,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_1400.00",
+   "seconds": 2.6996339169854764,
+   "payload": 10770.09185835653,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_1319.44",
+   "seconds": 2.1919597079977393,
+   "payload": 10808.163760876345,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_1279.16",
+   "seconds": 2.4848148330056574,
+   "payload": 10811.065762260338,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_1259.02",
+   "seconds": 2.398119499994209,
+   "payload": 10812.403433734004,
+   "feasible": false
+  },
+  {
+   "step": "优化点 tcoast_1248.95",
+   "seconds": 23.185404124989873,
+   "payload": 9992.287977717606,
+   "feasible": false
+  },
+  {
+   "step": "差分进化交叉验证",
+   "seconds": 231.54495533299632,
+   "payload": 9943.419290954236,
+   "feasible": true
+  },
+  {
+   "step": "导出与校验",
+   "seconds": 3.725590874993941,
+   "passed": 32,
+   "total": 32
+  },
+  {
+   "step": "损失分解",
+   "seconds": 9.115742207999574
+  },
+  {
+   "step": "一阶灵敏度",
+   "seconds": 41.39769574999809
+  },
+  {
+   "step": "重新优化灵敏度",
+   "seconds": 446.7604586669768
+  },
+  {
+   "step": "J2 精化",
+   "seconds": 3.9097173750051297
+  },
+  {
+   "step": "回收预留",
+   "seconds": 7.7107353750034235
+  },
+  {
+   "step": "数值鲁棒性",
+   "seconds": 0.237249833997339
+  },
+  {
+   "step": "奇异点另一侧的解",
+   "seconds": 2.6342885000049137
+  },
+  {
+   "step": "节点数敏感性",
+   "seconds": 1.121975249989191
+  },
+  {
+   "step": "出图 (报告用图 + 候选概览)",
+   "seconds": 10.03174470801605,
+   "count": 34
+  },
+  {
+   "step": "报告",
+   "seconds": 5.1159591670148075,
+   "pages": 16
+  },
+  {
+   "step": "打包",
+   "seconds": 0.2092531670059543
+  }
+ ]
+}

@@ -49,12 +49,17 @@ def setup_fonts(font_dir=None):
     """登记随代码附带的字体 (如果有) 并设置全局字体. 返回实际使用的首选字体族名."""
     _quiet_font_log()
     font_dir = Path(font_dir) if font_dir else Path(__file__).resolve().parents[1] / "assets" / "fonts"
+    bundled = set()
     if font_dir.is_dir():
         for p in sorted(font_dir.glob("*.otf")) + sorted(font_dir.glob("*.ttf")):
             try:
                 fontManager.addfont(str(p))
+                bundled.add(str(p.resolve()))
             except Exception:  # noqa: BLE001
                 pass
+        if bundled:                             # 系统里装有同名字体时, 这几个族名只认随包的文件 (渲染不依赖机器)
+            fontManager.ttflist = [f for f in fontManager.ttflist
+                                   if f.name not in BUNDLED or str(Path(f.fname).resolve()) in bundled]
     have = {f.name for f in fontManager.ttflist}
     family = [f for f in BUNDLED + FALLBACK if f in have] or ["DejaVu Sans"]
     matplotlib.rcParams.update({

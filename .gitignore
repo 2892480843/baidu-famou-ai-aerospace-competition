@@ -12,3 +12,8 @@ notes/pdf_pages/
 # 探索性运行的中间产物 (保留脚本, 结果文件体积大且可重算)
 results/explore/*.log
 .v2c/
+# 一键运行生成的图与中间交付副本 (都可由 run_all.py 重新生成; 图在 submission/figs_*.zip 里另有一份)
+results/figs/
+results/submission/
+# 干净环境复现测试的临时目录 (新建的虚拟环境与解压出来的代码包), 测完即删
+.clean/

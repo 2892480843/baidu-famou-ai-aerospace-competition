@@ -238,6 +238,41 @@ def test_stages():
               and (len(f) == 1 if over <= 1.06 else f[0] >= over))      # 只有百分之几的越界: 直接在内缩限值上求解
 
 
+def test_package():
+    """打包: 换队号重跑时, 提交目录里上一轮七项齐全的旧队号文件被清掉; 七项不全的另一套与别的文件不动."""
+    import tempfile
+    from src import run
+    keep = [pat % "ABCD" for pat in run.DELIVERY_FILES[:3]] + ["提交前检查清单.md", "report_draft.pdf"]
+    with tempfile.TemporaryDirectory() as tmp:
+        sub = Path(tmp)
+        for n in [pat % "XXXX" for pat in run.DELIVERY_FILES] + keep:
+            (sub / n).write_text("x", encoding="utf-8")
+        removed = run.clear_stale(sub, "1234")
+        left = sorted(p.name for p in sub.iterdir())
+    check("打包: 旧队号且七项齐全的一套被清掉, 七项不全的另一套与别的文件不动", removed == 1 and left == sorted(keep),
+          "删掉 %d 套; 剩下 %s" % (removed, left))
+
+
+def test_reproducibility():
+    """可复现性比对: 候选与差分进化结果逐位比较 (计时字段不计); 只在一侧有的附加结果记为 unpaired, 不算不一致."""
+    import tempfile
+    from src import stages
+    cand = dict(vector=dict(mpl=1.0, az=2.0), payload_fine=1.0)
+    de = dict(pop=30, gens=40, hist=[[1, 2.0]])
+    with tempfile.TemporaryDirectory() as tmp:
+        ra, rb = Path(tmp) / "a", Path(tmp) / "b"
+        for r, seconds in ((ra, 1.0), (rb, 9.0)):                # 两次运行的耗时不同, 不应算差异
+            stages.dump(dict(cand), r / "candidates" / "tb1_1.json")
+            stages.dump(dict(de, seconds=seconds), r / "de_check.json")
+        stages.dump(dict(payload=1.0), rb / "tolerance_corners.json")               # 只在一侧有的附加结果
+        out = stages.reproducibility(ra / "candidates", rb / "candidates", Path(tmp) / "out.json", "测试", "two_runs")
+        stages.dump(dict(cand, payload_fine=2.0), rb / "candidates" / "tb1_1.json")  # 改掉一个候选的载荷
+        out2 = stages.reproducibility(ra / "candidates", rb / "candidates", Path(tmp) / "out2.json", "测试", "two_runs")
+    check("可复现性比对: 计时字段不计, 只在一侧有的附加结果记为 unpaired, 候选载荷不同算不一致",
+          out["items"] == 2 and out["mismatch"] == 0 and out["unpaired"] == ["tolerance_corners"]
+          and out2["mismatch"] == 1 and out2["differing"] == ["tb1_1"],
+          str((out["items"], out["mismatch"], out["unpaired"], out2["differing"])))
+
 
 def test_simulator(sim, dp):
     nodes = tuple(("ABS", float(r["T[s]"]), float(r["PHI[deg]"])) for r in csv.DictReader(open(dp.baseline_program, encoding="utf-8")))
@@ -292,6 +327,8 @@ def main(pkg):
     test_program()
     test_design(dp)
     test_stages()
+    test_package()
+    test_reproducibility()
     test_simulator(sim, dp)
     test_counts(sim, dp)
     if "--slow" in sys.argv:

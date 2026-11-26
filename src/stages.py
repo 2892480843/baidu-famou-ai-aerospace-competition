@@ -382,6 +382,7 @@ def reproducibility(ref_cands, test_cands, out_json, method, kind, machine=None)
     """两组候选设计逐位比较 (设计向量、载荷、可行性; 另比差分进化与容差估值), 结果写成证据文件.
 
     ref_cands / test_cands 是两个 candidates 目录; kind 为 "two_runs" (两次从零优化) 或 "full_vs_archive" (从零优化对存档).
+    差分进化、容差估值这两个附加结果只在一侧存在时无从比较, 记在 unpaired 里, 不计入项数也不算不一致.
     """
     def load_run(cand_dir):
         cand_dir = Path(cand_dir)
@@ -393,8 +394,11 @@ def reproducibility(ref_cands, test_cands, out_json, method, kind, machine=None)
     a, b = load_run(ref_cands), load_run(test_cands)
     if not a or not b:
         raise RuntimeError("逐位比较的两边都要有候选设计: %s (%d 个), %s (%d 个)" % (ref_cands, len(a), test_cands, len(b)))
-    items, bad = [], []
+    items, bad, unpaired = [], [], []
     for tag in sorted(set(a) | set(b)):
+        if tag in ("de_check", "tolerance_corners") and (tag in a) != (tag in b):
+            unpaired.append(tag)
+            continue
         ca, cb = a.get(tag), b.get(tag)
         if tag in ("de_check", "tolerance_corners"):          # 计时字段 (seconds) 因机器负载而异, 不参与比较
             strip = lambda c: {k: v for k, v in c.items() if k != "seconds"}  # noqa: E731
@@ -404,8 +408,8 @@ def reproducibility(ref_cands, test_cands, out_json, method, kind, machine=None)
         items.append(dict(tag=tag, identical=bool(same)))
         if not same:
             bad.append(tag)
-    out = dict(kind=kind, method=method, machine=machine or "", items=len(items), mismatch=len(bad), differing=bad, detail=items,
-               reference=str(ref_cands), test=str(test_cands))
+    out = dict(kind=kind, method=method, machine=machine or "", items=len(items), mismatch=len(bad), differing=bad, unpaired=unpaired,
+               detail=items, reference=str(ref_cands), test=str(test_cands))
     dump(out, out_json)
     return out
 

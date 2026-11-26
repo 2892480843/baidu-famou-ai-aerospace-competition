@@ -1,13 +1,13 @@
-contourpy==1.4.0
-cycler==0.12.1
-fonttools==4.68.0
-kiwisolver==1.5.1
-matplotlib==3.11.2
-numpy==2.5.5
-packaging==26.4
-pandas==3.1.1
-pillow==13.0.0
-pyparsing==3.3.3
-python-dateutil==4.0.0
-scipy==1.18.1
-tzdata==2026.6
+# 直接用到的第三方库只有下面四个，它们各自的依赖由 pip 自动安装；运行时的版本另外记录在 results/environment.json。
+# 提交版的结果是在 Python 3.12 上出的（NumPy 2.5.5 与 SciPy 1.18.1 要求 Python 3.12 及以上）。
+# 更低的 Python 用环境标记改指各自能装的最近版本；这些组合上默认方式能跑通，浮点结果可能与提交版有末位上的差别。
+numpy==2.5.5; python_version >= "3.12"
+scipy==1.18.1; python_version >= "3.12"
+numpy==2.4.6; python_version == "3.11"
+scipy==1.17.1; python_version == "3.11"
+numpy==2.2.6; python_version < "3.11"
+scipy==1.15.3; python_version < "3.11"
+matplotlib==3.11.2; python_version >= "3.11"
+matplotlib==3.10.9; python_version < "3.11"
+pandas==3.1.1; python_version >= "3.11"
+pandas==2.3.3; python_version < "3.11"

@@ -1,0 +1,309 @@
+"""一键运行 (run_all.py 的实现): 核验 -> 优化或读档 -> 定稿导出与校验 -> 分析 -> 出图 -> 报告 -> 打包.
+
+模式
+  replay (默认): 读 design/ 下的存档设计 (定稿方案、延续路径上的候选、各节点布局的最优解, 以及差分进化、可复现性、
+                 重新优化灵敏度的存档结果), 重新生成四份 CSV、全部图表与报告. 损失分解、一阶灵敏度、J2、回收预留、
+                 数值鲁棒性、奇异点另一侧的解都现算; 重新优化的灵敏度 (约 20 个求解) 读存档, 加 --resolve-sensitivity 才现算.
+  full:          不读存档的设计, 从数据包出发完整优化, 后续步骤与 replay 相同, 灵敏度现算, 并把候选设计与存档逐位比较.
+  verify:        只跑单元测试、基准回放和独立校验器.
+
+每一步的耗时写进 <结果目录>/run_log.json. 数据包本身不随代码分发, 由 --data 给出目录.
+"""
+import argparse
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+import numpy as np
+
+from . import evaluate, pipeline, report_build, stages
+
+ROOT = Path(__file__).resolve().parents[1]
+CODE_FILES = ["run_all.py", "verify.py", "README.md", "requirements.txt",       # 代码包里的顶层文件
+              "决策记录.md", "AI协作日志.md"]
+CODE_DIRS = ["src", "scripts", "tests", "design", "assets"]                    # 代码包里的目录
+DELIVERABLES = ("traj", "orbit", "events", "program")                          # 四份 CSV 的文件名前缀
+DE_GENS = 40                                                                   # --mode full 里差分进化的代数 (存档那次运行用的就是这个数)
+DELIVERY_FILES = tuple("%s_%%s.%s" % (n, e) for n, e in (                      # 七项交付物的文件名模板 (队号是唯一的变量)
+    ("report", "pdf"), ("code", "zip"), ("traj", "csv"), ("orbit", "csv"), ("events", "csv"), ("program", "csv"), ("figs", "zip")))
+
+
+def cpu_name():
+    """处理器名称: macOS 用 sysctl, Linux 读 /proc/cpuinfo, 其余退回 platform.processor()."""
+    try:
+        if sys.platform == "darwin":
+            return subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
+        if Path("/proc/cpuinfo").exists():
+            for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return platform.processor() or platform.machine()
+
+
+def cores():
+    try:
+        return str(len(os.sched_getaffinity(0)))
+    except AttributeError:                              # macOS / Windows 没有 sched_getaffinity
+        return str(os.cpu_count())
+
+
+def os_name():
+    """操作系统版本: macOS 用 platform.mac_ver (platform.platform() 会把机器名重复一遍), 其余退回 platform.platform()."""
+    if sys.platform == "darwin":
+        return "macOS %s (%s)" % (platform.mac_ver()[0], platform.machine())
+    return platform.platform()
+
+
+def environment():
+    import matplotlib
+    import pandas
+    import scipy
+    return dict(Python=platform.python_version(), 操作系统=os_name(), 处理器="%s（%s 核）" % (cpu_name(), cores()),
+                NumPy=np.__version__, SciPy=scipy.__version__, Matplotlib=matplotlib.__version__, pandas=pandas.__version__)
+
+
+def find_data(path=None):
+    """数据包目录: --data 给出的, 否则在几个常见位置里找 (含 rocket_params.txt 的那个)."""
+    cands = [Path(path)] if path else [ROOT / "data", ROOT / "数据包", ROOT.parent / "千亿航天" / "数据包"]
+    for c in cands:
+        if (c / "rocket_params.txt").exists() and (c / "constraints.txt").exists():
+            return c.resolve()
+    raise SystemExit("找不到数据包目录 (应含 rocket_params.txt、constraints.txt 等), 请用 --data 给出: " + "; ".join(map(str, cands)))
+
+
+def run_tests(data, log, slow=True):
+    """单元测试 (子进程). 返回是否全过."""
+    cmd = [sys.executable, str(ROOT / "tests" / "test_units.py"), str(data)] + (["--slow"] if slow else [])
+    t0 = time.perf_counter()
+    r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+    tail = (r.stdout.strip().splitlines() or ["(无输出)"])[-1]
+    log.add("单元测试", time.perf_counter() - t0, ok=r.returncode == 0, summary=tail)
+    print("[单元测试] %s" % tail, flush=True)
+    if r.returncode != 0:
+        print(r.stdout[-3000:], r.stderr[-3000:], flush=True)
+    return r.returncode == 0
+
+
+def step_baseline(data, res, log):
+    """验收门 G1: 用正式模型回放数据包的基准弹道, 与参考值对数."""
+    from . import baseline
+    t0 = time.perf_counter()
+    rc = baseline.main(data, res / "baseline_replay.json")
+    log.add("基准弹道回放对数", time.perf_counter() - t0, ok=rc == 0)
+    return rc == 0
+
+
+def step_design(data, res, log, mode, update_archive):
+    """设计来源. replay 读存档; full 现算并与存档逐位比较 (定稿取现算结果里可采纳的载荷最大者).
+    返回 (定稿设计路径, 候选目录, 是否现算了优化)."""
+    ddir = ROOT / "design"
+    if mode == "full":
+        ev = evaluate.Evaluator(data, layout=pipeline.LAYOUT)
+        try:
+            pipeline.optimize_stage(ev, data, res / "run", log, de_gens=DE_GENS)      # 代数与存档那次运行相同, 结果才能逐位比较
+        finally:
+            ev.close()
+        for name in ("pareto_payload_vs_time.csv", "de_check.json"):
+            shutil.copy(res / "run" / name, res / name)
+        summ = stages.load(res / "run" / "optimize_summary.json")
+        if (ddir / "candidates").is_dir() and any((ddir / "candidates").glob("*.json")):
+            stages.reproducibility(ddir / "candidates", res / "run" / "candidates", res / "analysis" / "reproducibility.json",
+                                   method="从零优化 (--mode full) 得到的候选设计与存档逐位比较", kind="full_vs_archive",
+                                   machine=environment()["处理器"])
+        pts = {s["step"].replace("优化点 ", ""): s["seconds"] for s in log.items if s["step"].startswith("优化点")}
+        timing = dict(source="本机一次从零优化 (--mode full) 的计时", points=pts,
+                      differential_evolution=next(s["seconds"] for s in log.items if s["step"] == "差分进化交叉验证"),
+                      total=time.perf_counter() - log.t0)
+        stages.dump(timing, res / "analysis" / "optimize_timing.json")
+        if update_archive:                               # 把本次结果写回存档
+            (ddir / "candidates").mkdir(parents=True, exist_ok=True)
+            for p in (res / "run" / "candidates").glob("*.json"):
+                shutil.copy(p, ddir / "candidates" / p.name)
+            shutil.copy(res / "run" / "candidates" / ("%s.json" % summ["best"]), ddir / "final.json")
+            shutil.copy(res / "run" / "de_check.json", ddir / "de_check.json")
+            shutil.copy(res / "run" / "tolerance_corners.json", ddir / "tolerance_corners.json")
+            shutil.copy(res / "analysis" / "reproducibility.json", ddir / "reproducibility.json")
+            shutil.copy(res / "analysis" / "optimize_timing.json", ddir / "optimize_timing.json")
+        return res / "run" / "candidates" / ("%s.json" % summ["best"]), res / "run" / "candidates", True
+    (res / "analysis").mkdir(parents=True, exist_ok=True)
+    for src, dst in ((ddir / "de_check.json", res / "de_check.json"), (ddir / "reproducibility.json", res / "analysis" / "reproducibility.json"),
+                     (ddir / "optimize_timing.json", res / "analysis" / "optimize_timing.json")):
+        shutil.copy(src, dst)
+    pipeline.write_pareto(stages.load_all(ddir / "candidates"), res / "pareto_payload_vs_time.csv")
+    return ddir / "final.json", ddir / "candidates", False
+
+
+def step_export(data, res, log, team, final_path, cand_dir):
+    """阶段 C: 定稿导出四份 CSV、独立校验, 写定稿汇总 final.json. 返回 (安全起点的标签, 安全起点的设计向量)."""
+    x, fin = evaluate.load_design(final_path)
+    tag_safe, x_safe, saf = stages.pick_safe(cand_dir, fin["layout"])
+    t0 = time.perf_counter()
+    sim_res, rep = stages.export_and_verify(data, x, res / "submission", team, res / ("verify_%s.json" % team))
+    ev1 = evaluate.Evaluator(data, layout=fin["layout"], workers=1)
+    try:
+        summ = stages.final_summary(sim_res, x, fin["layout"], data)
+        summ["range"] = pipeline.range_angles(ev1, x)
+    finally:
+        ev1.close()
+    tag_final, cand = stages.find_candidate(cand_dir, x)
+    if cand is None:
+        raise RuntimeError("定稿设计不在候选目录里: %s" % final_path)
+    summ.update(tag=tag_final, trim_names=cand["trim_names"], trim_cond=cand["trim_cond"], range_limit=pipeline.RANGE_LIMIT,
+                safe_range=stages.SAFE_RANGE, tight=dict(evaluate.TIGHT))
+    stages.dump(summ, res / "analysis" / "final.json")
+    log.add("导出与校验", time.perf_counter() - t0, passed=len(rep.items) - len(rep.failed), total=len(rep.items))
+    print("[导出与校验] 载荷 %.3f kg; 独立校验器 %d 项, 未通过 %d 项" % (x[0], len(rep.items), len(rep.failed)), flush=True)
+    if rep.failed:
+        raise SystemExit("独立校验器有未通过项: " + "、".join(c["check"] for c in rep.failed))
+    return tag_safe, x_safe
+
+
+def step_package(res, submit, team, pages, minutes):
+    """阶段 F: 图表包与代码包, 七项交付物整理到提交目录, 写提交前检查清单."""
+    F = stages.load(res / "analysis" / "final.json")
+    V = stages.load(res / ("verify_%s.json" % team))
+    sub = Path(submit)
+    sub.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(sub / ("figs_%s.zip" % team), "w", zipfile.ZIP_DEFLATED) as z:
+        for p in sorted((res / "figs" / "report").glob("*.png")):
+            z.write(p, "figs/%s" % p.name)
+        for p in sorted((res / "figs" / "candidates").glob("*.png")):
+            z.write(p, "candidates/%s" % p.name)
+    with zipfile.ZipFile(sub / ("code_%s.zip" % team), "w", zipfile.ZIP_DEFLATED) as z:
+        for name in CODE_FILES:
+            z.write(ROOT / name, name)
+        for d in CODE_DIRS:
+            for p in sorted((ROOT / d).rglob("*")):
+                if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith("."):
+                    z.write(p, str(p.relative_to(ROOT)))
+    for name in DELIVERABLES:
+        shutil.copy(res / "submission" / ("%s_%s.csv" % (name, team)), sub / ("%s_%s.csv" % (name, team)))
+    shutil.copy(res / "submission" / ("report_%s.pdf" % team), sub / ("report_%s.pdf" % team))
+    check_readme(F)                                # README 里手写的几个结果数字必须与定稿汇总一致
+    checks = len(V["checks"])
+    failed = sum(not c["passed"] for c in V["checks"])
+    (sub / "提交前检查清单.md").write_text(CHECKLIST.format(
+        team=team, idnote=(ID_NOTE_PLACEHOLDER if team == "XXXX" else ID_NOTE_REAL).format(team=team),
+        payload="%.1f" % F["payload_fine"], pages=pages, checks=checks, failed=failed, mode=minutes[0],
+        minutes="%.1f 分钟" % minutes[1], rows=F["nodes"]["rows"], nodes=F["nodes"]["phi"] + F["nodes"]["psi"]), encoding="utf-8")
+    return clear_stale(sub, team)
+
+
+def clear_stale(sub, team):
+    """删掉提交目录里上一轮完整生成的、队号后缀不同的那套交付物 (换队号重跑后留下的占位文件), 免得交错文件.
+
+    只认文件名严格是 <名称>_<队号>.<扩展名>、并且七项齐全的另一套; 其他文件一律不动. 返回删掉的套数.
+    """
+    sub = Path(sub)
+    others = {p.name[len("report_"):-len(".pdf")] for p in sub.glob("report_*.pdf")} - {team}
+    removed = 0
+    for other in sorted(others):
+        files = [sub / (pat % other) for pat in DELIVERY_FILES]
+        if all(p.is_file() for p in files):
+            for p in files:
+                p.unlink()
+            removed += 1
+    return removed
+
+
+def check_readme(F):
+    """README 开头手写的结果数字逐个与 final.json 核对, 不一致就直接报错 (免得改了方案忘了改 README)."""
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    tl, v = F["tl"], F["vector"]
+    base = 8214.7                                  # 数据包 README 给的基准载荷; loss.json 里另有回放值
+    want = ["%.1f kg" % F["payload_fine"], "%.1f%%" % (100.0 * (F["payload_fine"] / base - 1.0)), "%.1f s" % v["tb1"],
+            "%.1f s" % v["tcoast"], "%.1f s" % (tl["tf"] - tl["restart"]), "%.1f s" % tl["tf"], "%.1f°" % F["range"]["restart"]]
+    missing = [w for w in want if w not in text]
+    if missing:
+        raise RuntimeError("README 里的结果数字与定稿方案不一致, 缺: %s" % "、".join(missing))
+
+
+ID_NOTE_PLACEHOLDER = ("所有文件名里的 `XXXX` 是占位符，提交前换成真实队号。做法：`python run_all.py --data <数据包目录> --id <真实队号>`，"
+                      "跑完后 `submission/` 下的七个文件都按真实队号重新生成，上一轮的占位文件会自动清掉（目录里应当只剩七个文件加本清单）。")
+ID_NOTE_REAL = ("七个文件的队号后缀是 `{team}`，确认它与报名队号一致。要改动的话用 "
+                "`python run_all.py --data <数据包目录> --id <队号>` 重跑默认方式，上一轮的旧队号文件会自动清掉。")
+
+CHECKLIST = """# 提交前检查清单（队号：{team}）
+
+- [ ] **队号**：{idnote}
+- [ ] **七个文件齐全**，都在 `submission/` 下：`report_{team}.pdf`、`code_{team}.zip`、`traj_{team}.csv`、`orbit_{team}.csv`、
+      `events_{team}.csv`、`program_{team}.csv`、`figs_{team}.zip`。
+- [ ] **独立校验器**：`python verify.py --data <数据包目录> --dir submission --id {team}` 退出码为 0
+      （打包前最后一次运行：{checks} 项核验，未通过 {failed} 项）。
+- [ ] **载荷三方一致**：`traj_{team}.csv` 末行质量减 7000 kg、报告表 1、README 里的载荷都是 {payload} kg。
+- [ ] **报告**：A4，正文含图表不超过 25 页（当前 {pages} 页）；图表有编号与标题；引用数据注明了出处。
+- [ ] **程序表**：`program_{team}.csv` 的行数与两通道折点合计都不超过 12（当前 {rows} 行、{nodes} 个折点）。
+- [ ] **一键运行**：在干净环境里解压 `code_{team}.zip`，`python run_all.py --data <数据包目录> --id <队号>` 能在 30 分钟内跑完
+      （打包前最后一次运行用的是 {mode}，耗时 {minutes}）。
+- [ ] **AI 协作说明**（报告第 10 节）属实；做过人工核验的话补进去。`决策记录.md`、`AI协作日志.md` 按赛题要求一并提交。
+- [ ] 报告里没有队名、学校等需要匿名的信息（如赛题要求匿名）。
+"""
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="赛题一决赛 · 一键运行")
+    ap.add_argument("--data", default=None, help="数据包目录 (缺省在 ./data、./数据包、../千亿航天/数据包 里找)")
+    ap.add_argument("--id", default="XXXX", help="队号, 用作文件名后缀")
+    ap.add_argument("--mode", choices=("replay", "full", "verify"), default="replay",
+                    help="replay 读存档设计 (默认); full 从零优化; verify 只跑单元测试、基准回放对数, 并核验已有的四份 CSV")
+    ap.add_argument("--out", default="results", help="结果目录")
+    ap.add_argument("--submit", default="submission", help="提交目录")
+    ap.add_argument("--resolve-sensitivity", action="store_true", help="replay 模式下也现算重新优化的灵敏度")
+    ap.add_argument("--update-archive", action="store_true", help="full 模式下把本次优化与灵敏度结果写回 design/ 存档")
+    ap.add_argument("--no-tests", action="store_true", help="跳过单元测试")
+    ap.add_argument("--png", action="store_true", help="报告每一页另存一张 PNG (检查排版用)")
+    args = ap.parse_args(argv)
+    data = find_data(args.data)
+    res = ROOT / args.out
+    (res / "analysis").mkdir(parents=True, exist_ok=True)
+    log = pipeline.Log(res / "run_log.json")
+    t_start = time.perf_counter()
+    stages.dump(environment(), res / "environment.json")
+    print("模式 %s, 数据包 %s, 队号 %s" % (args.mode, data, args.id), flush=True)
+    ok = True if args.no_tests else run_tests(data, log)
+    ok = step_baseline(data, res, log) and ok
+    if args.mode == "verify":
+        import verify
+        name = "traj_%s.csv" % args.id                     # 四份 CSV: 先找本流程生成的, 再找 --submit 指的交付目录
+        found = next((p for p in (res / "submission", ROOT / args.submit) if (p / name).exists()), None)
+        if found is None:
+            raise SystemExit("没有找到待核验的 %s 等四份文件: 先运行默认方式生成 (在 <结果目录>/submission/ 下), "
+                             "或者让 --submit 指向放有交付文件的目录" % name)
+        rep = verify.verify(data, found, args.id, None, 0.1, False, res / ("verify_%s.json" % args.id))
+        ok = ok and not rep.failed
+        print("核验%s (文件在 %s): 单元测试与基准回放%s, 独立校验器 %d 项未通过 %d 项, 用时 %.0fs" % (
+            "通过" if ok else "未通过", found, "通过" if ok else "有问题", len(rep.items), len(rep.failed),
+            time.perf_counter() - t_start), flush=True)
+        return 0 if ok else 1
+
+    final_path, cand_dir, computed = step_design(data, res, log, args.mode, args.update_archive)
+    tag_safe, _ = step_export(data, res, log, args.id, final_path, cand_dir)
+    which = "compute" if (computed or args.resolve_sensitivity) else str(ROOT / "design" / "sensitivity_resolved.json")
+    stages.analysis_stage(data, final_path, cand_dir / ("%s.json" % tag_safe), ROOT / "design" / "layouts", res, log, 25, which,
+                          ROOT / "design" / "sensitivity_resolved.json" if args.update_archive else None)
+    stages.figures_stage(data, final_path, cand_dir, res, log)
+    t0 = time.perf_counter()
+    pages = report_build.build(res, res / "submission" / ("report_%s.pdf" % args.id), args.id, data, None,
+                               res / "figs" / "pages" if args.png else None)
+    log.add("报告", time.perf_counter() - t0, pages=pages)
+    print("[报告] %d 页, %.0fs" % (pages, time.perf_counter() - t0), flush=True)
+    total = (time.perf_counter() - t_start) / 60.0
+    t0 = time.perf_counter()
+    stale = step_package(res, ROOT / args.submit, args.id, pages, (args.mode, total))
+    log.add("打包", time.perf_counter() - t0)
+    if stale:
+        print("提示: 提交目录里上一轮生成的 %d 套旧队号文件已清掉 (现在是 %d 项, 队号 %s)" % (stale, len(DELIVERY_FILES), args.id), flush=True)
+    print("完成 (%s 模式): 载荷 %.3f kg, 报告 %d 页, 共 %.1f 分钟; 交付物在 %s" % (
+        args.mode, stages.load(res / "analysis" / "final.json")["payload_fine"], pages, total, ROOT / args.submit), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
