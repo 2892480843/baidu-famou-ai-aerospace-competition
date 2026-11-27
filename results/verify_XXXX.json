@@ -57,7 +57,7 @@
    "detail": ""
   },
   {
-   "check": "program: 节流比落在 52%~100%%",
+   "check": "program: 节流比落在 52%~100%",
    "passed": true,
    "detail": "Thr ∈ [0.6951, 1.0000]"
   },

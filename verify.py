@@ -423,7 +423,7 @@ def verify(data, folder, team, az=None, dt=0.1, skip_replay=False, out_json=None
     n_phi, n_psi = effective_nodes(pt, pphi), effective_nodes(pt, ppsi)
     rep.metrics.update(program_rows=len(pt), nodes_phi=n_phi, nodes_psi=n_psi)
     rep.add("program: 节点时刻严格递增、覆盖 [0, t_f]", bool(np.all(np.diff(pt) > 0) and pt[0] == 0 and pt[-1] >= t_f - 1e-6))
-    rep.add("program: 节流比落在 52%~100%%", bool(np.all(peta >= pk.eta_lo - 1e-4) and np.all(peta <= pk.eta_hi + 1e-4)),
+    rep.add("program: 节流比落在 52%~100%", bool(np.all(peta >= pk.eta_lo - 1e-4) and np.all(peta <= pk.eta_hi + 1e-4)),
             "Thr ∈ [%.4f, %.4f]" % (peta.min(), peta.max()))
     rep.add("program: 程序角节点数 (宽松读法: 两通道非共线节点合计) ≤ %d" % lim["nodes"], n_phi + n_psi <= lim["nodes"],
             "俯仰 %d + 偏航 %d = %d" % (n_phi, n_psi, n_phi + n_psi))
