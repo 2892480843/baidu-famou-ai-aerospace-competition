@@ -1,0 +1,14 @@
+{
+ "说明": "满分冲刺 (2026-11-28) 开工前的基线指纹. 此后任何改动都不许让四份交付 CSV 与载荷值变化; 核对方法: shasum -a 256 submission/{traj,orbit,events,program}_XXXX.csv",
+ "基线提交": "2ca1e7a",
+ "日期": "2026-11-28",
+ "csv_sha256": {
+  "traj_XXXX.csv": "549598e1ee2114cce9b760ac0a46864ce492d37cf683bf7364d4192acc10d9dc",
+  "orbit_XXXX.csv": "df0da5630fd7b898e58f7e9010aa944e3746ff960a9f0584c0bf1531da7c21b8",
+  "events_XXXX.csv": "4b22cef1edc9f43cf8237ae06da1265e70c7906b646804e7be45a5c7a7c926ec",
+  "program_XXXX.csv": "d4e2675d82afbd9374ab8b602be936cd78b182855fcf61b9fc7255aa8965e892"
+ },
+ "payload_kg": 9943.42,
+ "verify_checks_passed": 32,
+ "verify_checks_total": 32
+}
