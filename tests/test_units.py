@@ -291,6 +291,20 @@ def test_compare_timing():
     check("逐位比较: 耗时以外的数不同就算不一致", not same(a, c), "")
 
 
+def test_clear_figures():
+    """出图前清掉图目录里上一轮留下的 PNG (图名改了之后旧图不能混进图表包); 别的文件不动."""
+    import tempfile
+    from src import stages
+    with tempfile.TemporaryDirectory() as tmp:
+        for rel in ("figs/report/fig_old.png", "figs/report/keep.txt", "figs/candidates/old.png"):
+            p = Path(tmp) / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"x")
+        n = stages.clear_figures(tmp)
+        left = sorted(str(q.relative_to(tmp)) for d in ("report", "candidates") for q in (Path(tmp) / "figs" / d).iterdir())
+    check("出图前清掉旧图: 两个图目录里的 PNG 都删掉, 别的文件不动", n == 2 and left == ["figs/report/keep.txt"], "删掉 %d 个; 剩下 %s" % (n, left))
+
+
 def test_reproducibility():
     """可复现性比对: 候选与差分进化结果逐位比较 (计时字段不计); 只在一侧有的附加结果记为 unpaired, 不算不一致."""
     import tempfile
@@ -595,6 +609,7 @@ def main(pkg):
     test_id()
     test_table_widths()
     test_compare_timing()
+    test_clear_figures()
     test_reproducibility()
     test_simulator(sim, dp)
     test_counts(sim, dp)

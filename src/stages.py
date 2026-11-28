@@ -698,11 +698,29 @@ def layout_table(pack, layout_dir):
 
 
 # ---------------------------------------------------------------- 阶段 E (上): 报告用图
+def clear_figures(res_dir):
+    """清掉上一轮运行留在图目录里的 PNG (报告用图与候选概览图每次运行都重新生成) -> 删掉的个数.
+
+    图名改了或有图不再生成时, 旧文件不会被当成这次的图打进图表包 (打包收的是这两个目录下的全部 PNG).
+    """
+    n = 0
+    for d in ("report", "candidates"):
+        p = Path(res_dir) / "figs" / d
+        p.mkdir(parents=True, exist_ok=True)
+        for old in p.glob("*.png"):
+            old.unlink()
+            n += 1
+    return n
+
+
 def figures_stage(pack, final_path, cand_dir, res_dir, log):
     """生成报告里的全部图 -> results/figs/report/*.png. 返回 {图名: 路径}."""
     from . import figs
     R_dir = Path(res_dir)
     out = R_dir / "figs" / "report"
+    stale = clear_figures(R_dir)                      # 先清掉上一轮留下的图, 免得旧图混进这次的图表包
+    if stale:
+        print("  [出图] 清掉上一轮运行留下的 %d 张旧图" % stale, flush=True)
     x, fin = evaluate.load_design(final_path)
     sim = evaluate.get_simulator(pack, fin["layout"])
     res = export.export_all(sim, x, R_dir / "_fig_tmp", "fig", dt=0.1)       # 与交付 CSV 同一次积分 (细步长, 0.5 s 记录)

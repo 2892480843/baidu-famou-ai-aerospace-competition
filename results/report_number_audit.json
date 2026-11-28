@@ -1,5 +1,5 @@
 {
- "pdf": "results/submission/report_XXXX.pdf",
+ "pdf": "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/results/submission/report_XXXX.pdf",
  "pages": 25,
  "pages_logged": 25,
  "items": 41,
@@ -495,7 +495,7 @@
    "ok": true
   },
   {
-   "name": "制导闭合后载荷代价的标准差 (kg, 定稿设计, 只含随机部分, 一阶估计)",
+   "name": "制导闭合后载荷代价的标准差 (kg, 选定方案, 只含随机部分, 一阶估计)",
    "value": 14.676674758294494,
    "source": "`wind_mc.json` 的 random 组全部样本的终端偏差右乘 `wind_closure.json` 的 final.first_order.inverse, 第 0 列的标准差",
    "report": "14.7",
@@ -529,7 +529,7 @@
   {
    "name": "把越界概率压到 5% 所需的动压裕度 (%, 两种峰值口径里较大的一个)",
    "value": 4.533687078534456,
-   "source": "`wind_mc.json` 的 random 组逐样本风致增量 (样本峰值减名义峰值) 的 95%% 分位数, 两种口径取大, 除以规则限值",
+   "source": "`wind_mc.json` 的 random 组逐样本风致增量 (样本峰值减名义峰值) 的 95% 分位数, 两种口径取大, 除以规则限值",
    "report": "4.53%",
    "pages_log": [
     21
@@ -543,7 +543,7 @@
   {
    "name": "把越界概率压到 5% 所需的跨声速攻角裕度 (%, 两种峰值口径里较大的一个)",
    "value": 46.245903751417046,
-   "source": "`wind_mc.json` 的 random 组逐样本风致增量 (样本峰值减名义峰值) 的 95%% 分位数, 两种口径取大, 除以规则限值",
+   "source": "`wind_mc.json` 的 random 组逐样本风致增量 (样本峰值减名义峰值) 的 95% 分位数, 两种口径取大, 除以规则限值",
    "report": "46.25%",
    "pages_log": [
     21
@@ -617,7 +617,7 @@
   {
    "name": "风鲁棒备选方案的载荷代价 (kg, 按两张 traj 表末行复算)",
    "value": 79.55999999999767,
-   "source": "定稿方案的载荷减风鲁棒备选方案的载荷",
+   "source": "选定方案的载荷减风鲁棒备选方案的载荷",
    "report": "79.6",
    "pages_log": [
     1,
