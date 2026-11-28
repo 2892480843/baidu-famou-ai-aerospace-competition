@@ -3,10 +3,10 @@
   "NotoSansCJKsc-Regular-Subset.otf",
   "NotoSansCJKsc-Bold-Subset.otf"
  ],
- "covered": 1032,
+ "covered": 1049,
  "hooked": true,
- "strings": 2258,
- "non_ascii_chars": 716,
+ "strings": 2449,
+ "non_ascii_chars": 738,
  "missing": [],
  "missing_chars": "",
  "math_with_non_ascii": [],

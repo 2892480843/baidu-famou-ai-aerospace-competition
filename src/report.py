@@ -109,13 +109,14 @@ _FONTS_READY = False
 class Doc:
     """一份流式排版的文档. 纵坐标 y 一律自页顶向下量 (inch)."""
 
-    def __init__(self, path, header="", title="", png_dir=None):
+    def __init__(self, path, header="", title="", png_dir=None, log=None):
         global _FONTS_READY
         if not _FONTS_READY:                        # 字体只登记一次 (出图模块 plots.setup 也会登记, 重复登记无害)
             setup_fonts()
             _FONTS_READY = True
         self.path, self.header, self.title = Path(path), header, title
         self.png_dir = Path(png_dir) if png_dir else None       # 给出时每一页另存一张 PNG (检查排版用)
+        self.log = log                               # 给出时是一个列表: 逐条记下 (页码, 文字), 正文每行与表格的每个单元各一条 (数字对照用)
         self.pages, self.fig, self.y = [], None, MT
         self.n_fig = self.n_tab = self.n_eq = 0
         self.pending = []                           # 放不下、排到后面页首的图表: (估计高度, 绘制函数, "表" 或 "图")
@@ -224,11 +225,18 @@ class Doc:
         return lines or [([], 0.0)]
 
     def _text(self, x, y, s, size, bold=False, color="k", ha="left"):
+        if self.log is not None:
+            self.log.append((len(self.pages) + 1, s))
+        self._raw(x, y, s, size, bold, color, ha)
+
+    def _raw(self, x, y, s, size, bold, color, ha="left"):
         self.fig.text(x / A4[0], 1.0 - y / A4[1], s, fontproperties=self._prop(size, bold), color=color, va="top", ha=ha)
 
     def _draw_line(self, toks, x, y, size, color="k"):
+        if self.log is not None:                           # 一行文字记成一条 (逐片记的话, 汉字之间会隔开, 短语搜不到)
+            self.log.append((len(self.pages) + 1, "".join(t.text for t in toks)))
         for t in toks:
-            self._text(x, y, t.text, size, t.bold, color)
+            self._raw(x, y, t.text, size, t.bold, color)
             x += t.w
 
     # ------------------------------------------------------------ 文字
@@ -348,6 +356,8 @@ class Doc:
         self._draw_table(self.n_tab, caption, header, rows, widths, size, align, note_lines, h)
 
     def _draw_table(self, num, caption, header, rows, widths, size, align, note_lines, h):
+        if self.log is not None:                            # 表格的单元不是经 _text 画的: 在这里逐格记下
+            self.log.extend((len(self.pages) + 1, str(c)) for row in [header] + rows for c in row)
         self._text(ML, self.y, "表 %d  %s" % (num, caption), 9.0, True)
         self.y += 0.21
         n = len(rows) + 1

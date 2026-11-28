@@ -1,0 +1,454 @@
+{
+ "pdf": "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/results/submission/report_XXXX.pdf",
+ "pages": 22,
+ "pages_logged": 22,
+ "items": 25,
+ "consistent": 25,
+ "pdf_text": "pdftotext",
+ "peak_rows": [
+  {
+   "name": "动压 (kPa)",
+   "mine": 39.7887,
+   "verify": 39.7887,
+   "margin_mine": 0.5282500000000079,
+   "margin_verify": 0.5282500000000079,
+   "same": true
+  },
+  {
+   "name": "跨声速攻角 (°)",
+   "mine": 2.6833,
+   "verify": 2.6833,
+   "margin_mine": 10.55666666666667,
+   "margin_verify": 10.55666666666667,
+   "same": true
+  },
+  {
+   "name": "攻角 (全程) (°)",
+   "mine": 7.4538,
+   "verify": 7.4538,
+   "margin_mine": 6.827499999999997,
+   "margin_verify": 6.827499999999997,
+   "same": true
+  },
+  {
+   "name": "一级轴向过载 (g)",
+   "mine": 3.9788,
+   "verify": 3.9788,
+   "margin_mine": 0.5299999999999971,
+   "margin_verify": 0.5299999999999971,
+   "same": true
+  },
+  {
+   "name": "二级轴向过载 (g)",
+   "mine": 6.1387,
+   "verify": 6.1387,
+   "margin_mine": 48.844166666666666,
+   "margin_verify": 48.844166666666666,
+   "same": true
+  },
+  {
+   "name": "法向过载 (g)",
+   "mine": 0.118,
+   "verify": 0.118,
+   "margin_mine": 94.10000000000001,
+   "margin_verify": 94.10000000000001,
+   "same": true
+  },
+  {
+   "name": "攻角变化率 (°/s)",
+   "mine": 0.6549999999999994,
+   "verify": 0.6549999999999994,
+   "margin_mine": 86.9,
+   "margin_verify": 86.9,
+   "same": true
+  }
+ ],
+ "rows": [
+  {
+   "name": "入轨有效载荷 (kg)",
+   "value": 9943.419999999998,
+   "source": "`traj_XXXX.csv` 末行 M[kg] 减 7000 (数据包的终端扣除质量)",
+   "report": "9943.4",
+   "pages_log": [
+    1,
+    7,
+    11,
+    19,
+    21
+   ],
+   "pages_pdf": [
+    1,
+    7,
+    11,
+    19,
+    21
+   ],
+   "where": "摘要、表 1",
+   "ok": true
+  },
+  {
+   "name": "相对基准弹道的提升 (%)",
+   "value": 21.044225595578638,
+   "source": "上面的载荷除以数据包参考弹道的载荷 8214.70 kg 减 1",
+   "report": "+21.0%",
+   "pages_log": [
+    1,
+    12
+   ],
+   "pages_pdf": [
+    1,
+    12
+   ],
+   "where": "摘要、表 1",
+   "ok": true
+  },
+  {
+   "name": "终端高度 (km)",
+   "value": 499.99995,
+   "source": "`traj_XXXX.csv` 末行 Altitude[m] 除以 1000",
+   "report": "500.0000",
+   "pages_log": [
+    1
+   ],
+   "pages_pdf": [
+    1
+   ],
+   "where": "表 1",
+   "ok": true
+  },
+  {
+   "name": "终端速度 (m/s)",
+   "value": 7612.6,
+   "source": "`traj_XXXX.csv` 末行 VI[m/s]",
+   "report": "7612.6000",
+   "pages_log": [
+    1
+   ],
+   "pages_pdf": [
+    1
+   ],
+   "where": "表 1",
+   "ok": true
+  },
+  {
+   "name": "终端轨道倾角 (°)",
+   "value": 55.0,
+   "source": "`traj_XXXX.csv` 末行 INC[deg]",
+   "report": "55.00000",
+   "pages_log": [
+    1
+   ],
+   "pages_pdf": [
+    1
+   ],
+   "where": "表 1",
+   "ok": true
+  },
+  {
+   "name": "入轨时刻 (s)",
+   "value": 1607.531984,
+   "source": "`traj_XXXX.csv` 末行 T[s]",
+   "report": "1607.53",
+   "pages_log": [
+    1,
+    5,
+    6,
+    10,
+    12
+   ],
+   "pages_pdf": [
+    1,
+    5,
+    6,
+    10,
+    12
+   ],
+   "where": "表 1、表 4",
+   "ok": true
+  },
+  {
+   "name": "一级关机时刻 (s)",
+   "value": 159.289459,
+   "source": "`events_XXXX.csv` 第 2 行 T[s]",
+   "report": "159.29",
+   "pages_log": [
+    5,
+    6,
+    10
+   ],
+   "pages_pdf": [
+    5,
+    6,
+    10
+   ],
+   "where": "表 4",
+   "ok": true
+  },
+  {
+   "name": "二级一次关机时刻 (s)",
+   "value": 364.489459,
+   "source": "`events_XXXX.csv` 第 6 行 T[s]",
+   "report": "364.49",
+   "pages_log": [
+    5,
+    10
+   ],
+   "pages_pdf": [
+    5,
+    10
+   ],
+   "where": "表 4",
+   "ok": true
+  },
+  {
+   "name": "滑行时长 (s)",
+   "value": 1238.8754370000001,
+   "source": "`events_XXXX.csv` 里二次点火时刻减一次关机时刻",
+   "report": "1238.875",
+   "pages_log": [
+    1
+   ],
+   "pages_pdf": [
+    1
+   ],
+   "where": "表 1",
+   "ok": true
+  },
+  {
+   "name": "半长轴 (km)",
+   "value": 6878.122,
+   "source": "`orbit_XXXX.csv` 的 a[km]",
+   "report": "6878.122",
+   "pages_log": [
+    9
+   ],
+   "pages_pdf": [
+    9
+   ],
+   "where": "表 8",
+   "ok": true
+  },
+  {
+   "name": "轨道周期 (s)",
+   "value": 5676.96,
+   "source": "`orbit_XXXX.csv` 的 Period[s]",
+   "report": "5676.96",
+   "pages_log": [
+    9
+   ],
+   "pages_pdf": [
+    9
+   ],
+   "where": "表 8",
+   "ok": true
+  },
+  {
+   "name": "动压峰值 (kPa, traj 表列)",
+   "value": 39.7887,
+   "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
+   "report": "39.7887",
+   "pages_log": [
+    6
+   ],
+   "pages_pdf": [
+    6
+   ],
+   "where": "表 5（约束裕度总表）",
+   "ok": true
+  },
+  {
+   "name": "跨声速攻角峰值 (°, traj 表列)",
+   "value": 2.6833,
+   "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
+   "report": "2.6833",
+   "pages_log": [
+    6
+   ],
+   "pages_pdf": [
+    6
+   ],
+   "where": "表 5（约束裕度总表）",
+   "ok": true
+  },
+  {
+   "name": "攻角 (全程)峰值 (°, traj 表列)",
+   "value": 7.4538,
+   "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
+   "report": "7.4538",
+   "pages_log": [
+    6
+   ],
+   "pages_pdf": [
+    6
+   ],
+   "where": "表 5（约束裕度总表）",
+   "ok": true
+  },
+  {
+   "name": "一级轴向过载峰值 (g, traj 表列)",
+   "value": 3.9788,
+   "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
+   "report": "3.9788",
+   "pages_log": [
+    6
+   ],
+   "pages_pdf": [
+    6
+   ],
+   "where": "表 5（约束裕度总表）",
+   "ok": true
+  },
+  {
+   "name": "二级轴向过载峰值 (g, traj 表列)",
+   "value": 6.1387,
+   "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
+   "report": "6.1387",
+   "pages_log": [
+    6
+   ],
+   "pages_pdf": [
+    6
+   ],
+   "where": "表 5（约束裕度总表）",
+   "ok": true
+  },
+  {
+   "name": "法向过载峰值 (g, traj 表列)",
+   "value": 0.118,
+   "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
+   "report": "0.1180",
+   "pages_log": [
+    6
+   ],
+   "pages_pdf": [
+    6
+   ],
+   "where": "表 5（约束裕度总表）",
+   "ok": true
+  },
+  {
+   "name": "攻角变化率峰值 (°/s, traj 表列)",
+   "value": 0.6549999999999994,
+   "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
+   "report": "0.6550",
+   "pages_log": [
+    6
+   ],
+   "pages_pdf": [
+    6
+   ],
+   "where": "表 5（约束裕度总表）",
+   "ok": true
+  },
+  {
+   "name": "独立校验器的核验项数",
+   "value": 32.0,
+   "source": "`verify_XXXX.json` 的 checks 条数",
+   "report": "32 项核验",
+   "pages_log": [
+    1,
+    2,
+    11,
+    20
+   ],
+   "pages_pdf": [
+    1,
+    2,
+    11,
+    20
+   ],
+   "where": "摘要、表 22",
+   "ok": true
+  },
+  {
+   "name": "程序表行数",
+   "value": 10.0,
+   "source": "`program_XXXX.csv` 的数据行数",
+   "report": "共 10 行",
+   "pages_log": [
+    7
+   ],
+   "pages_pdf": [
+    7
+   ],
+   "where": "4.4 节",
+   "ok": true
+  },
+  {
+   "name": "选定方案的重力损失 (m/s)",
+   "value": 1117.1687262545468,
+   "source": "`loss.json` 的 optimized.total.gravity",
+   "report": "1117.2",
+   "pages_log": [
+    1,
+    10
+   ],
+   "pages_pdf": [
+    1,
+    10
+   ],
+   "where": "表 10、第 1 节",
+   "ok": true
+  },
+  {
+   "name": "计入 J2 后的轨道倾角偏差 (°)",
+   "value": -0.18960947080144308,
+   "source": "`j2.json` 的 final.deviation.dinc",
+   "report": "-0.1896",
+   "pages_log": [
+    13
+   ],
+   "pages_pdf": [
+    13
+   ],
+   "where": "8.1 节",
+   "ok": true
+  },
+  {
+   "name": "风扰动下入轨高度散布的标准差 (km, 只含随机部分)",
+   "value": 4.163773811646872,
+   "source": "`wind_mc.json` 的 cases.random.dispersion.dh.std 除以 1000",
+   "report": "4.16",
+   "pages_log": [
+    14,
+    16
+   ],
+   "pages_pdf": [
+    14,
+    16
+   ],
+   "where": "表 18、8.3 节",
+   "ok": true
+  },
+  {
+   "name": "风扰动下动压的越界概率 (%, 只含随机部分)",
+   "value": 45.300000000000004,
+   "source": "`wind_mc.json` 的 cases.random.constraints.qmax.p_violation 乘 100",
+   "report": "45.3%",
+   "pages_log": [
+    17
+   ],
+   "pages_pdf": [
+    17
+   ],
+   "where": "表 19、8.3 节",
+   "ok": true
+  },
+  {
+   "name": "一子级落点离发射点的距离 (km, 翻滚等效口径)",
+   "value": 801.7545530569424,
+   "source": "`impact.json` 的 nominal.tumbling.ground_km",
+   "report": "801.8",
+   "pages_log": [
+    18
+   ],
+   "pages_pdf": [
+    18
+   ],
+   "where": "表 20、8.4 节",
+   "ok": true
+  }
+ ],
+ "team": "XXXX",
+ "ok": true
+}

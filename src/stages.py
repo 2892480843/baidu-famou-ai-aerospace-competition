@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analysis, design, evaluate, export, geometry, impact, optimize, params, pipeline, simulate, wind
+from . import analysis, audit, design, evaluate, export, geometry, impact, optimize, params, pipeline, simulate, wind
 from .simulate import EV_IGN, EV_MECO, EV_RESTART, EV_SECO1, EV_TF, Program, Simulator
 
 SAFE_RANGE = 87.5                       # 安全起点: 二次点火处航程角上限 (度)
@@ -89,12 +89,14 @@ def final_summary(res, x, layout, pack):
     remaining = float(R.s2_prop - used["stage2"])
     tab = design.program_table(res)
     t_tab = [r[0] for r in tab]
+    met_tab = audit.table_peaks(res.t, res.aux[:, simulate.A_ALP], res.aux[:, simulate.A_MA], res.aux[:, simulate.A_Q], res.aux[:, simulate.A_NX],
+                                res.aux[:, simulate.A_NY], np.array(res.eng), res.tl, lim)     # 按 traj 表列的口径 (0.5 s 网格, 同校验器)
     els = geometry.orbit_elements(np.asarray(res.final[:3], float), np.asarray(res.final[3:6], float), R.mu, R.re)
     ok, dev, viol = evaluate.check(evaluate.digest(res, R.re))
     return dict(
         layout=layout, vector={n: float(x[i]) for n, i in design.INDEX.items()}, payload_fine=float(res.payload()),
         az=float(x[1]), tl=dict(res.tl), endpoint=list(res.endpoint()), terminal_dev=dev, feasible=ok, violations=viol,
-        met={k: float(res.met[k]) for k in evaluate.MET_KEYS}, active=evaluate.active_set(evaluate.digest(res, R.re)),
+        met={k: float(res.met[k]) for k in evaluate.MET_KEYS}, met_table=met_tab, active=evaluate.active_set(evaluate.digest(res, R.re)),
         tolerance=dict(dh=float(lim.dh), dv=float(lim.dv), dgamma=float(lim.dgamma), dinc=float(lim.dinc)),
         events=[dict(name=e["name"], t=e["t"], h=float(np.linalg.norm(e["y"][:3]) - R.re), v=float(np.linalg.norm(e["y"][3:6])),
                      gamma=float(geometry.flight_path_angle(np.asarray(e["y"][:3], float), np.asarray(e["y"][3:6], float))),
@@ -299,8 +301,9 @@ def analysis_stage(pack, final_path, safe_path, layout_dir, res_dir, log, resolv
         dict(name="发射方位角 +0.01 度", shift=dict(az=0.01)),
         dict(name="两级比冲 +0.1%", rocket=isp(1.001)), dict(name="两级比冲 -0.1%", rocket=isp(0.999))])
     lim = params.DataPack(pack).load()[1]
-    dump(dict(payload=float(x_final[0]), rows=rob, tolerance=dict(dh=float(lim.dh), dv=float(lim.dv), dgamma=float(lim.dgamma),
-                                                                  dinc=float(lim.dinc))), A / "robustness.json")
+    order = analysis.step_order(sim, x_final)          # 步长折半序列的收敛阶与 Richardson 外推极限
+    dump(dict(payload=float(x_final[0]), rows=rob, order=order,
+               tolerance=dict(dh=float(lim.dh), dv=float(lim.dv), dgamma=float(lim.dgamma), dinc=float(lim.dinc))), A / "robustness.json")
     log.add("数值鲁棒性", time.perf_counter() - t0)
     for r in rob:
         print("  [鲁棒]     %-16s 终端偏移 高度 %+9.2f m 速度 %+8.4f m/s 弹道倾角 %+.5f 度 轨道倾角 %+.5f 度" % (

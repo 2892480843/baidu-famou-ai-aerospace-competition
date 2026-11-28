@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import aero, columns, design, evaluate, optimize, params
+from . import aero, columns, design, evaluate, impact, optimize, params
 from .simulate import A_ETA, A_PHI, A_PSI, EV_IGN, EV_MECO, EV_RESTART, EV_SECO1, EV_TF, Program, Simulator
 
 WINDOWS = ("stage1", "coast1", "burn1", "coast2", "burn2")
@@ -239,6 +239,49 @@ def robustness(sim, x, cases):
                          alp_max=float(res.met["alp_max"]), qmax=float(res.met["qmax"]), nx1=float(res.met["nx1"])))
     return rows
 
+
+def _richford(a, b, c, key):
+    """相邻三档 (步长依次折半) 的差 d1 = a - b、d2 = b - c、观测阶 p = log2(d1 / d2) 与外推极限; d1、d2 不同号时误差已落到噪声里, 阶记 None."""
+    d1, d2 = a[key] - b[key], b[key] - c[key]
+    if d1 * d2 <= 0.0 or d2 == 0.0:
+        return d1, d2, None, None
+    p = math.log(abs(d1 / d2)) / math.log(2.0)
+    return d1, d2, p, c[key] + d2 / (2.0 ** p - 1.0)
+
+
+def step_order(sim, x, steps=(2.0, 1.0, 0.5, 0.25, 0.125), fine=0.1, coast_steps=(80.0, 40.0, 20.0, 10.0, 5.0)):
+    """积分步长的收敛阶: 设计不变、不重新配平, 两块.
+
+    全程弹道: 步长 (滑行段同) 依次折半记终端高度与速度, 相邻三档按 Richardson 估计观测阶 (设误差 e(h) = C h^p, 两差之比是 2^p) 与外推极限,
+    并给定稿导出用的步长 fine 相对外推极限的误差. 这条弹道的误差只有亚米级, 被大气层界面 (密度梯度不连续处) 上积分步的跨法打乱,
+    阶不干净: 如实报告, 外推极限取含 fine 的那一组时也只作量级参考.
+    滑行段 (只有中心引力, 光滑问题): 从二级一次关机时的状态出发, 用不同步长积分同样一段滑行时长, 看四阶 Runge-Kutta 的理论阶.
+    """
+    x = np.asarray(x, float)
+    prog, mpl, az = design.to_program(x), float(x[0]), float(x[1])
+    rows = []
+    for h in list(steps) + [fine]:
+        e = sim.fly(prog, mpl, az, dt=h, dt_coast=h).endpoint()
+        rows.append(dict(dt=h, h=float(e[0]), v=float(e[1])))
+    by = {r["dt"]: r for r in rows}
+    seq = [by[h] for h in steps]                          # 只在依次折半的那几档里取三档 (fine 不参与)
+    trip = [dict(steps=[a["dt"], b["dt"], c["dt"]], **dict(zip(("d1_h", "d2_h", "p_h", "limit_h"), _richford(a, b, c, "h"))),
+                 **dict(zip(("d1_v", "d2_v", "p_v", "limit_v"), _richford(a, b, c, "v"))))
+            for a, b, c in zip(seq, seq[1:], seq[2:])]
+    half = [r for r in seq if r["dt"] <= steps[1]]            # 最粗的一档之外 (它的偏差比其余各档大一个量级)
+    # 滑行段: 二级一次关机 -> 二次点火, 只有中心引力
+    res = sim.fly(prog, mpl, az, dt=0.1, dt_coast=0.1, record=0.5)
+    e1 = next(e for e in res.events if e["name"] == EV_SECO1)
+    dur, body = res.tl["restart"] - res.tl["seco1"], impact.Body(sim.R, sim.atm, sim.aero, "vacuum", 1.0)
+    rn = [dict(dt=h, r=float(np.linalg.norm(body.advance(e1["y"][:6], dur, h)[:3]))) for h in coast_steps]
+    coast = [dict(steps=[a["dt"], b["dt"], c["dt"]], **dict(zip(("d1", "d2", "p", "limit"), _richford(a, b, c, "r")))) for a, b, c in zip(rn, rn[1:], rn[2:])]
+    last = coast[-1]
+    last = coast[-1]
+    return dict(steps=rows, fine_dt=fine, dev_h=[r["h"] - by[fine]["h"] for r in rows], dev_v=[r["v"] - by[fine]["v"] for r in rows],
+                triplets=trip, span_h=max(r["h"] for r in half) - min(r["h"] for r in half),
+                span_steps=[min(r["dt"] for r in half), max(r["dt"] for r in half)],
+                coast=dict(t0=float(e1["t"]), duration=float(dur), steps=rn, triplets=coast, limit=last["limit"],
+                           fine_err=abs(rn[-1]["r"] - last["limit"]) if last["limit"] is not None else None, coarse_dt=coast_steps[0]))
 
 # ---------------------------------------------------------------- 拓展模块
 def j2_deviation(sim, x):

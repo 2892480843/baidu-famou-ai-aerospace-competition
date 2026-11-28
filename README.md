@@ -46,7 +46,9 @@ python run_all.py --data <数据包目录> --id <队号>
   `analysis/`（各项分析的 JSON / CSV，含风扰动打靶 `wind_mc.json` 与落点 `impact.json`）、
   `backup_same_duration/`（与基准弹道同时长的备选方案四份 CSV 及其核验明细，不进提交目录）、
   `verify_<队号>.json`（校验明细）、`baseline_replay.json`（与参考弹道的对数）、
-  `glyph_check.json`（报告用字是否都在随包字体子集里的自检）、`run_log.json`（每一步的耗时）、`environment.json`。
+  `glyph_check.json`（报告用字是否都在随包字体子集里的自检）、`report_text.json`（排报告时逐页记下的文字）、
+  `report_number_audit.md`（关键数字对照表：从交付文件独立取值后到报告里逐页检索，供人工抽查）、`run_log.json`（每一步的耗时）、
+  `environment.json`。
 - `<提交目录>/`（默认 `submission/`）：七项交付物——`report_<队号>.pdf`、`code_<队号>.zip`、`traj_<队号>.csv`、`orbit_<队号>.csv`、
   `events_<队号>.csv`、`program_<队号>.csv`、`figs_<队号>.zip`，以及 `提交前检查清单.md`。
 
@@ -84,13 +86,14 @@ src/
   report.py           排版器（Matplotlib 排 A4 的 PDF）
   report_build.py     报告正文：所有数字读自 results/ 下的文件
   glyphs.py           字体覆盖自检：报告里实际画出的字都要在随包字体子集里
+  audit.py            报告数字对照：关键数字从交付的四份 CSV 与结果文件独立取值，到报告的逐页文字里检索
   baseline.py         用正式模型回放基准弹道（验收门 G1）
 tests/test_units.py   单元测试（自写断言脚本，--slow 时多跑优化器的几项）
 design/               存档的设计向量：final.json（定稿）、candidates/（延续路径上的全部候选）、
                       layouts/（各节点布局的最优解），以及差分进化、可复现性、灵敏度、风扰动打靶、落点散布、耗时的存档结果
 assets/fonts/         中文字体子集与许可证
 assets/coastline_east_asia.csv   东亚一带的陆地轮廓（Natural Earth，公有领域），落点图画图与判海陆用；说明见同目录的 txt
-scripts/              工具脚本（延续扫描、布局对比、差分进化入口、字体子集与海岸线数据的生成、报告自检等）
+scripts/              工具脚本（延续扫描、布局对比、差分进化入口、字体子集与海岸线数据的生成、报告自检与数字对照等）
 决策记录.md            规则歧义点的口径选择
 AI协作日志.md          按阶段记录做了什么、怎么验证、发现了什么问题
 ```
@@ -156,5 +159,7 @@ AI协作日志.md          按阶段记录做了什么、怎么验证、发现�
 ## 7. AI 协作说明
 
 代码、分析与报告文字由 AI 编程助手（ZCode，模型 GLM-5.4）按用户给定的执行方案生成；用户在优化阶段结束后确认了四项决定（飞行时间不限、
-终端条件取名义入轨点、峰值取离奇异点适中的方案、主布局取 P8Y2），没有逐个核对报告里的数字。数字的正确性依靠四道彼此独立的检查：
-与数据包参考弹道对数、与仿真模块无关的独立校验器、单元测试、从零优化结果的逐位比较。过程记录见 `AI协作日志.md`。
+终端条件取名义入轨点、峰值取离奇异点适中的方案、主布局取 P8Y2），没有逐个核对报告里的数字。数字的正确性依靠五道彼此独立的检查：
+与数据包参考弹道对数、与仿真模块无关的独立校验器、单元测试、从零优化结果的逐位比较，以及报告关键数字的自动对照
+（`results/report_number_audit.md`，交稿前按提交前检查清单人工抽查）。满分冲刺阶段有几项是 AI 依据实际情况替用户先定的
+（字体子集重建、风场与落点的申报参数等，都注明待用户过目），逐条列在 `决策记录.md` 的第 35 条起。过程记录见 `AI协作日志.md`。

@@ -128,6 +128,14 @@ class Body:
         return ([r[i] + c * (v[i] + 2.0 * v2[i] + 2.0 * v3[i] + v4[i]) for i in range(3)],
                 [v[i] + c * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]) for i in range(3)])
 
+    def advance(self, state, duration, dt):
+        """从 state 积分一段固定的时长 duration (约 dt 的整数步, 不查地面) -> 这段时长末端的状态 [位置, 速度]."""
+        n = max(1, int(round(duration / dt)))
+        r, v = [float(z) for z in state[:3]], [float(z) for z in state[3:6]]
+        for _ in range(n):
+            r, v = self.step(r, v, duration / n)
+        return r + v
+
     def fly(self, state, steps=(DT_SPACE, DT_AIR, DT_LOW), h_low=H_LOW):
         """从分离状态 (位置、速度, 惯性系) 积分到高度为 0. steps: 86 km 以上 / 30~86 km / 30 km 以下的步长."""
         re, t = self.R.re, 0.0

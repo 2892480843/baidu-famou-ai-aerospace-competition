@@ -397,6 +397,22 @@ def test_impact(sim, dp, pkg):
     D.use_layout("P10Y0")
 
 
+def test_audit():
+    """报告数字对照 (人工抽查通道) 的两个工具函数: 按 traj 表列取峰值、在逐页文本里找数."""
+    from src import audit, params
+    lim = params.Limits(dh=10e3, dv=50.0, dgamma=0.5, dinc=0.5, q_max=40e3, alpha_tr=3.0, alpha_max=8.0, ma_tr=(0.8, 1.4), nx1_max=4.0,
+                        nx2_max=12.0, ny_max=2.0, alpha_rate=5.0, max_nodes=12, eta=(0.52, 1.0))
+    pk = audit.table_peaks([0.0, 0.5, 1.0, 1.0, 1.5, 2.0], [0.0, 2.0, 3.5, 3.5, 1.0, 0.5], [0.5, 0.9, 1.2, 1.2, 2.0, 2.5], [1.0, 2.0, 3.0, 3.0, 1.0, 0.5],
+                           [1.0, 2.0, 3.9, 3.9, 1.0, 6.5], [0.0, -0.2, 0.1, 0.1, 0.0, 0.0], [1, 1, 1, 1, 0, 2], dict(ign=1.5, seco1=5.0, restart=8.0), lim)      # 二级段按时间窗判定: 1.5 s 起的行
+    check("对照: 按 traj 表列取峰值 (重复时刻只取一行, 跨声速按马赫数窗口, 过载按发动机状态)",
+          (pk["qmax"], pk["t_qmax"], pk["alp_max"], pk["alp_tr"], pk["alp_rate"], pk["t_alp_rate"], pk["nx1"], pk["nx2"], pk["nymax"])
+          == (3.0, 1.0, 3.5, 3.5, 5.0, 1.0, 3.9, 6.5, 0.2), str({k: round(v, 3) for k, v in pk.items()}))
+    pages = {1: "载荷 9943.42 kg\n飞行程序表共 10\n行", 2: "载荷 9943.4 kg 与 39.7887\n39.7886 1234"}
+    check("对照: 在逐页文本里找数 (短语允许折行, 前后不能紧挨别的数字, 相邻两格的数字不粘连)",
+          audit.find("共 10 行", pages) == [1] and audit.find("9943.4", pages) == [2] and audit.find("39.7887", pages) == [2]
+          and audit.find("234", pages) == [] and audit.find("943.4", pages) == [], str([audit.find(z, pages) for z in ("共 10 行", "9943.4", "39.7887", "234", "943.4")]))
+
+
 def main(pkg):
     dp = params.DataPack(Path(pkg))
     R, lim = dp.load()
@@ -414,6 +430,7 @@ def main(pkg):
     test_counts(sim, dp)
     test_wind(sim, dp, pkg)
     test_impact(sim, dp, pkg)
+    test_audit()
     if "--slow" in sys.argv:
         test_optimize(sim, dp)
     print("约束限值 (来自 constraints.txt): 终端 dh=%.0f m dV=%.0f m/s dgam=%.1f° dinc=%.1f°; 过程 q=%.0f Pa alpha=%.0f/%.0f° "

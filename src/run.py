@@ -23,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import audit as numaudit
 from . import evaluate, glyphs, pipeline, report_build, stages
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -200,10 +201,14 @@ def step_package(res, submit, team, pages, minutes):
     check_readme(F)                                # README 里手写的几个结果数字必须与定稿汇总一致
     checks = len(V["checks"])
     failed = sum(not c["passed"] for c in V["checks"])
+    NA = stages.load(res / "report_number_audit.json")           # 关键数字的自动对照 (出报告后做的那一项)
     (sub / "提交前检查清单.md").write_text(CHECKLIST.format(
         team=team, idnote=(ID_NOTE_PLACEHOLDER if team == "XXXX" else ID_NOTE_REAL).format(team=team),
         payload="%.1f" % F["payload_fine"], pages=pages, checks=checks, failed=failed, mode=minutes[0],
-        minutes="%.1f 分钟" % minutes[1], rows=F["nodes"]["rows"], nodes=F["nodes"]["phi"] + F["nodes"]["psi"]), encoding="utf-8")
+        minutes="%.1f 分钟" % minutes[1], rows=F["nodes"]["rows"], nodes=F["nodes"]["phi"] + F["nodes"]["psi"],
+        audit_n=NA["items"], audit_ok=NA["consistent"], audit_file="results/report_number_audit.md",
+        selfcheck=_selfcheck_lines(report_build.selfcheck_rows())),
+        encoding="utf-8")
     return clear_stale(sub, team)
 
 
@@ -222,6 +227,15 @@ def clear_stale(sub, team):
                 p.unlink()
             removed += 1
     return removed
+
+
+def _selfcheck_lines(rows):
+    """评分维度自查表的行 -> 提交前检查清单里的条目 (第一个字段为空的行沿用上一个维度)."""
+    out, dim = [], ""
+    for d, point, where, source in rows:
+        dim = d or dim
+        out.append("- [ ] **%s** · %s：报告里看 %s；数据出处 %s。\n" % (dim, point, where, source))
+    return "".join(out)
 
 
 def check_readme(F):
@@ -274,9 +288,15 @@ CHECKLIST = """# 提交前检查清单（队号：{team}）
 - [ ] **程序表**：`program_{team}.csv` 的行数与两通道折点合计都不超过 12（当前 {rows} 行、{nodes} 个折点）。
 - [ ] **一键运行**：在干净环境里解压 `code_{team}.zip`，`python run_all.py --data <数据包目录> --id <队号>` 能在 30 分钟内跑完
       （打包前最后一次运行用的是 {mode}，耗时 {minutes}）。
+- [ ] **人工抽查 10 分钟**：打开 `{audit_file}`（{audit_n} 项关键数字的自动对照，一致 {audit_ok} 项），按“页码”一列任选 5 项翻到报告，
+      对照“取值的出处”一列自己复算后，勾掉对照表第三节里的条目。AI 不能替人签字；抽查后把结果如实记进 `AI协作日志.md` 的“人工核验”一栏，
+      并在报告的 AI 协作说明里更新这一句。
 - [ ] **AI 协作说明**（报告第 10 节）属实；做过人工核验的话补进去。`决策记录.md`、`AI协作日志.md` 按赛题要求一并提交。
 - [ ] 报告里没有队名、学校等需要匿名的信息（如赛题要求匿名）。
-"""
+
+## 评分维度自查（交稿前逐项打勾；与报告附录 A 是同一张表）
+
+{selfcheck}"""
 
 
 def main(argv=None):
@@ -336,7 +356,7 @@ def main(argv=None):
     stages.figures_stage(data, final_path, cand_dir, res, log)
     t0 = time.perf_counter()
     pages = report_build.build(res, res / "submission" / ("report_%s.pdf" % args.id), args.id, data, None,
-                               res / "figs" / "pages" if args.png else None)
+                               res / "figs" / "pages" if args.png else None, res / "report_text.json")
     log.add("报告", time.perf_counter() - t0, pages=pages)
     print("[报告] %d 页, %.0fs" % (pages, time.perf_counter() - t0), flush=True)
     # 随包字体子集只含代码里用到的字符: 报告里出现子集没有的字, 换到没有中文字体的机器上就是豆腐块
@@ -347,6 +367,17 @@ def main(argv=None):
     if not audit["ok"]:
         raise SystemExit("报告用字不在随包字体子集里, 中断: %s\n  处理办法: 用 scripts/build_fonts.py 重新生成字体子集 (需要思源黑体的原始字体文件), "
                          "或者把缺字的句子换一个说法." % glyphs_rec.summary(audit))
+    # 报告里的关键数字与交付文件对不上就不打包: 关键数字从交付的四份 CSV 与结果文件里独立取值, 再到报告的逐页文字里检索 (人工抽查通道)
+    t0 = time.perf_counter()
+    na = numaudit.run(res, args.id, data, res / "submission" / ("report_%s.pdf" % args.id))
+    log.add("报告数字对照", time.perf_counter() - t0, ok=na["ok"], consistent=na["consistent"], items=na["items"])
+    print("[数字对照] %d 项关键数字, 一致 %d 项; 按 traj 表列复算的约束峰值与独立校验器%s; 对照表在 %s" % (
+        na["items"], na["consistent"], "逐项相同" if all(z["same"] for z in na["peak_rows"]) else "有不一致项",
+        res / "report_number_audit.md"), flush=True)
+    if not na["ok"]:
+        raise SystemExit("报告里的关键数字与交付文件对不上, 中断: " + "、".join(
+            "%s 应写作 %s" % (r["name"], r["report"]) for r in na["rows"] if not r["ok"]) + " " + "、".join(
+            "峰值 %s" % z["name"] for z in na["peak_rows"] if not z["same"]) + " (明细见 report_number_audit.md)")
     total = (time.perf_counter() - t_start) / 60.0
     t0 = time.perf_counter()
     stale = step_package(res, ROOT / args.submit, args.id, pages, (args.mode, total))

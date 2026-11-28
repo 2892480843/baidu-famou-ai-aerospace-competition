@@ -31,7 +31,7 @@ FIGS = ("profile", "loads", "mass", "program", "ground", "compare", "loss", "fam
         "wind_profile", "wind_dispersion", "wind_violation", "impact")
 FIG_FILE = {"mass": "fig_mass_thrust.png", "j2": "fig_j2_recovery.png"}       # 登记名 -> 图片文件名 (缺省 fig_<名>.png)
 TABS = ("key", "g1", "vars", "events", "met", "mass", "program", "orbit", "ev2", "loss", "pareto", "sens", "layouts", "rob", "j2", "rec",
-        "wind_model", "wind_disp", "wind_viol", "impact_modes", "impact_disp", "verify", "env")
+        "wind_model", "wind_disp", "wind_viol", "impact_modes", "impact_disp", "verify", "env", "selfcheck")
 
 
 def load(path):
@@ -267,6 +267,18 @@ def model(d, C):
     d.para("四阶 Runge–Kutta 定步长积分：优化阶段步长 0.5 s（120 km 以上的滑行段 5 s），定稿导出 0.1 s。步长在程序节点、节流节点、事件时刻与输出网格处切分，"
            "所以每个积分段内程序是线性的，质量被 RK4 精确积分。动压、攻角、过载的峰值在步中点采样，并在大气层界面处直接取界面上的值，"
            "动压峰与跨声速攻角峰的估计值在 0.05~0.5 s 的步长范围内保持一致（单元测试）。")
+    od = C["rob"]["order"]
+    ct = od["coast"]["triplets"]
+    ph = [t["p_h"] for t in od["triplets"] if t["p_h"] is not None]       # 全程弹道上估得出的"观测阶" (估不出的是 None)
+    ph_txt = "%s 到 %s" % (f(min(ph), 1), f(max(ph), 1)) if ph else "各个方向"
+    d.para("步长的收敛性分两块核对（数据：results/analysis/robustness.json 的 order）。全程弹道设计不变，步长（滑行段同）取 %s s，终端高度相对 0.1 s 步长的偏离依次是 %s m："
+           "%g~%g s 之间相差不到 %s m，只有最粗的 %g s 才偏出 %s m。这个量级的误差已经不随步长单调下降，相邻三档按 Richardson 估计（设误差与步长的 p 次方成正比）出的“观测阶”在 %s 之间乱跳："
+           "亚米级的误差由积分步跨过大气层界面（密度梯度不连续处）的方式决定，不是光滑的截断误差。所以对全程弹道不报收敛阶，只报步长敏感性的上限。"
+           "作为对照，在只有中心引力的二级滑行段（光滑问题）上，从一次关机时的状态出发、用不同的步长积分 %s s 的滑行，末端地心距的相邻两差之比给出观测阶 %s，"
+           "随步长减小趋于四阶 Runge–Kutta 的理论值 4；由最细的三档外推到步长为零得到的极限，与 %g s 步长的结果只差 %s。" % (
+               "、".join("%g" % r["dt"] for r in od["steps"]), "、".join(pm(v) for v in od["dev_h"]), od["span_steps"][0], od["span_steps"][1], f(od["span_h"], 2),
+               od["steps"][0]["dt"], pm(od["dev_h"][0], 1), ph_txt,
+               f(od["coast"]["duration"], 0), "、".join(f(t["p"], 2) for t in ct), od["coast"]["steps"][-1]["dt"], sci(od["coast"]["fine_err"], 2, unit="m")))
     ev_max = max(abs(e["dev"]) for e in G1["events"])
     tm = {t["name"]: t for t in G1["terminal"]}
     pr = {p["name"]: p for p in G1["process"]}
@@ -352,11 +364,21 @@ def solution(d, C):
     putfig(d, C, "profile", "选定方案的弹道：高度-速度、高度与速度时间历程、程序俯仰角与弹道倾角（数字为特征点序号）")
 
     d.h2("4.2  过程约束")
-    rule = F["rule"]
-    puttab(d, C, "met", "过程约束峰值与规则限值（数据：results/analysis/final.json 的 met、rule）", ["约束", "峰值", "规则限值", "相对限值的裕度"],
-           [[MET_CN[k], fmt_met(k, F["met"][k]), fmt_rule(k, rule[k]), "%s%%" % pm(100.0 * (1.0 - F["met"][k] / rule[k]), 2)]
-            for k in ("qmax", "alp_tr", "alp_max", "nx1", "nx2", "nymax", "alp_rate")], [0.30, 0.22, 0.22, 0.26], "lcrr",
-           note="到限的是动压、跨声速攻角与一级轴向过载三项。动压单位 kPa，攻角与攻角变化率单位 ° 与 °/s，过载单位 g。")
+    rule, met, tab_ = F["rule"], F["met"], F["met_table"]
+    KEYS = ("qmax", "alp_tr", "alp_max", "nx1", "nx2", "nymax", "alp_rate")
+    puttab(d, C, "met", "过程约束的峰值、发生时刻与规则限值（数据：results/analysis/final.json 的 met、met_table、rule）",
+           ["约束", "积分器峰值", "时刻 (s)", "traj 表列峰值", "时刻 (s)", "规则限值", "裕度（积分器）", "裕度（表列）"],
+           [[MET_CN[k], fmt_met(k, met[k]), f(met["t_" + k], 2), f(tab_[k] / 1e3 if k == "qmax" else tab_[k], 4), f(tab_["t_" + k], 2), fmt_rule(k, rule[k]),
+             "%s%%" % pm(100.0 * (1.0 - met[k] / rule[k]), 2), "%s%%" % pm(100.0 * (1.0 - tab_[k] / rule[k]), 2)] for k in KEYS],
+           [0.19, 0.115, 0.10, 0.125, 0.10, 0.105, 0.13, 0.135], "lrrrrrrr",
+           note="峰值有两种采样口径：积分器在步中点与步末采样（步长 0.1 s），抓得到峰的真实值；traj 表列峰值是交付的 traj 表（0.5 s 网格）里的最大值，"
+                "即按表复算时看到的数，与独立校验器的结果逐项相同。动压单位 kPa，攻角与攻角变化率单位 ° 与 °/s，过载单位 g。")
+    d.para("两种口径的差在两个窄峰上最明显：动压峰与跨声速攻角峰的真实值是 %s kPa 与 %s°，0.5 s 的网格恰好从峰旁经过，表列值是 %s kPa 与 %s°。"
+           "按表复算时看到的是表列值，独立校验器按它判定；设计时用的是更保守的积分器峰值：动压的裕度是 %s%%，一级轴向过载 %s%%，跨声速攻角 %s%%。"
+           "到限的是动压、跨声速攻角与一级轴向过载三项，其余四项的裕度都不小于 %s%%。" % (
+               fmt_met("qmax", met["qmax"]), fmt_met("alp_tr", met["alp_tr"]), f(tab_["qmax"] / 1e3, 4), f(tab_["alp_tr"], 4),
+               f(100.0 * (1.0 - met["qmax"] / rule["qmax"]), 2), f(100.0 * (1.0 - met["nx1"] / rule["nx1"]), 2), f(100.0 * (1.0 - met["alp_tr"] / rule["alp_tr"]), 2),
+               f(min(100.0 * (1.0 - met[k] / rule[k]) for k in ("alp_max", "nx2", "nymax", "alp_rate")), 2)))
     putfig(d, C, "loads", "动力段的动压-马赫数、攻角、过载与攻角变化率（数字为特征点序号，虚线为规则限值）")
 
     d.h2("4.3  质量收支与推力")
@@ -820,6 +842,8 @@ def delivery(d, C):
             "逐位相同" if not rep["mismatch"] else "有 %d 项不同" % rep["mismatch"], rep["items"])
     d.para("解压代码包后运行 python run_all.py --data <数据包目录> --id <队号>。默认方式读入存档的设计向量，重新生成四份 CSV、全部图表与本报告，并跑一遍独立校验器；"
            + tail)
+    d.para("风扰动打靶与一子级落点散布是分析不是求解：结果存档随代码包提供，默认方式读存档，需要现算时加 --mc；它们不计入“单次完整求解不超过 30 分钟”"
+           "的时长。随机数只用在差分进化交叉验证和这两项分析里，种子都是 42。")
     puttab(d, C, "env", "运行环境（数据：results/environment.json）", ["项目", "内容"], [[k, str(env[k])] for k in env], [0.30, 0.70], "ll", size=7.5,
            note="直接用到的第三方库只有 NumPy、SciPy、Matplotlib 与 pandas；中文字体是随代码包附带的思源黑体子集（Noto Sans CJK SC，SIL OFL 1.1 许可）。")
     d.para("代码包里的 README 说明了目录结构、各脚本的用途与两种运行方式的差别。")
@@ -834,7 +858,7 @@ def closing(d, C):
     d.h1("10  AI 协作说明、局限与结论")
     d.para("**AI 协作说明**　本工作的代码、分析与报告文字由 AI 编程助手（ZCode，模型 GLM-5.4）按用户给定的执行方案逐步生成。用户的介入是：给出执行方案与工作纪律，"
            "在优化阶段结束后确认四项决定（飞行时间不限、终端条件取名义入轨点、峰值取离奇异点适中的方案、主布局取 P8Y2）。用户没有逐个核对报告里的数字。"
-           "数字的正确性依靠四道彼此独立的检查：与数据包参考弹道对数（表 %d）、与仿真模块无关的独立校验器（表 %d）、单元测试、从零优化结果的逐位比较。" % (
+           "数字的正确性依靠五道彼此独立的检查：与数据包参考弹道对数（表 %d）、与仿真模块无关的独立校验器（表 %d）、单元测试、从零优化结果的逐位比较，以及报告关键数字的自动对照（关键数字从交付文件独立取值后，到报告里逐页检索，结果在 results/report_number_audit.md）。" % (
                tab_no("g1"), tab_no("verify")))
     d.para("**局限**　(1) 选定方案二次点火处的航程角为 %s°，离参考系奇异点不到 1°，数值上可复现，但模型一有扰动，只做配平就会发散，灵敏度只能在离奇异点较远的点上做。"
            "(2) 长滑行弹道对推进性能偏差敏感，开环飞行时比冲偏差 0.1%% 就会让入轨高度偏离约 %s km，要靠制导闭合。"
@@ -859,14 +883,18 @@ def closing(d, C):
                f(F["payload_fine"]), f(gain), f(tl["tf"], 1), same))
 
 
-def build(res_dir, out_pdf, team, pack, design_dir=None, png_dir=None):
-    """生成报告, 返回页数."""
+def build(res_dir, out_pdf, team, pack, design_dir=None, png_dir=None, text_log=None):
+    """生成报告, 返回页数. text_log: 给出时把逐页写下的文字 (正文每行、表格的每个单元) 写成这个 JSON 文件, 数字对照用."""
     C = collect(res_dir, team, pack, design_dir)
+    log = [] if text_log else None
     d = report.Doc(out_pdf, header="赛题一决赛 · 技术报告 · 队号 %s" % team,
-                   title="考虑多约束条件的火箭弹道优化与载荷能力评估 · 技术报告", png_dir=png_dir)
-    for part in (cover, summary, model, method, solution, origin, pareto, sensitivity, sensitivity2, extensions, wind_ext, impact_ext, delivery, closing):
+                   title="考虑多约束条件的火箭弹道优化与载荷能力评估 · 技术报告", png_dir=png_dir, log=log)
+    for part in (cover, summary, model, method, solution, origin, pareto, sensitivity, sensitivity2, extensions, wind_ext, impact_ext, delivery, closing, appendix):
         part(d, C)
-    return d.save()
+    pages = d.save()
+    if text_log:
+        Path(text_log).write_text(json.dumps(log, ensure_ascii=False), encoding="utf-8")
+    return pages
 
 
 def main(argv):
@@ -882,3 +910,49 @@ def main(argv):
 if __name__ == "__main__":
     import sys
     sys.exit(main(sys.argv[1:]))
+
+
+# ====================================================================== 附录: 评分维度自查表、参考文献
+def selfcheck_rows():
+    """评分维度自查表: 每一行是一条评分要点 -> 本报告对应的内容 -> 数据出处 (格子里只放十几个字, 表格不折行).
+    报告附录与提交前检查清单共用这一份; 第一个字段为空的行沿用上一个维度. 不写路径的 JSON 都在 results/analysis 下."""
+    t, g = tab_no, fig_no
+    V = "verify_<队号>.json"
+    return [
+        ("载荷能力（40 分）", "入轨载荷与相对位置", "摘要、表 %d" % t("key"), "final.json、%s" % V),
+        ("", "飞行时间口径与备选方案", "第 1、6 节；图 %d、表 %d" % (g("pareto"), t("pareto")), "backup_same_duration.json"),
+        ("约束满足（20 分）", "过程约束的峰值与裕度", "表 %d、图 %d" % (t("met"), g("loads")), "final.json、%s" % V),
+        ("", "节点数与独立校验", "4.4 节、9.2 节；表 %d" % t("verify"), "final.json、%s" % V),
+        ("模型正确性（15 分）", "方程、对数与质量收支", "第 2 节；表 %d、表 %d、表 %d" % (t("g1"), t("mass"), t("orbit")), "baseline_replay.json、final.json"),
+        ("", "积分精度与步长收敛性", "2.5 节；表 %d" % t("rob"), "robustness.json"),
+        ("方法创新性（15 分）", "参数化与两层求解", "第 3 节；表 %d" % t("vars"), "reproducibility.json、de_check.json"),
+        ("", "损失分解、Pareto、敏感性", "表 %d、表 %d、表 %d" % (t("loss"), t("pareto"), t("sens")), "loss.json、sensitivity.json"),
+        ("", "拓展模块：J2、回收预留", "8.1、8.2 节；表 %d、表 %d" % (t("j2"), t("rec")), "j2.json、recovery.json"),
+        ("", "拓展模块：风扰动、落点", "8.3、8.4 节；图 %d 到图 %d" % (g("wind_profile"), g("impact")), "wind_mc.json、impact.json"),
+        ("报告与代码质量（10 分）", "结构、图表与数字对照", "全文；附录 A", "report_number_audit.md"),
+        ("", "可复现性与运行环境", "3.4 节、9.3 节；表 %d" % t("env"), "reproducibility.json、run_log.json"),
+    ]
+
+
+REFERENCES = [
+    "千亿航天（北京）科技有限公司. 考虑多约束条件的火箭弹道优化与载荷能力评估：赛题说明（V2.2）与数据包. 2026.",
+    "U.S. Committee on Extension to the Standard Atmosphere. U.S. Standard Atmosphere, 1976. NOAA-S/T-76-1562. Washington, D.C., 1976.",
+    "Betts J T. Practical Methods for Optimal Control and Estimation Using Nonlinear Programming. 2nd ed. Philadelphia: SIAM, 2010.",
+    "Battin R H. An Introduction to the Mathematics and Methods of Astrodynamics. Revised ed. Reston: AIAA, 1999.",
+    "Virtanen P, Gommers R, Oliphant T E, et al. SciPy 1.0: Fundamental algorithms for scientific computing in Python. Nature Methods, 2020, 17: 261-272.",
+    "Natural Earth. 1:10m land polygons (public domain). naturalearthdata.com.",
+    "Noto Sans CJK（思源黑体）. SIL Open Font License 1.1. github.com/notofonts/noto-cjk.",
+]
+
+
+def appendix(d, C):
+    """附录: 评分维度自查表 (评分细则的要点 -> 本报告的章节图表 -> 数据出处) 与参考文献."""
+    d.h1("附录 A  评分维度自查表")
+    d.para("按赛题说明 5.1 节的五个评分维度，把评分要点、本报告对应的内容与数据出处列成一张表，便于逐项核对。")
+    puttab(d, C, "selfcheck", "评分维度自查表", ["评分维度", "评分要点", "本报告对应的内容", "数据出处"],
+           [list(r) for r in selfcheck_rows()], [0.19, 0.25, 0.27, 0.29], "llll", size=7.5,
+           note="表号、图号与本报告一致。数据文件都在代码包运行后的 results 目录下，不写路径的 JSON 在它的 analysis 子目录里。")
+    d.h1("参考文献")
+    d.items(["[%d]  %s" % (i, r) for i, r in enumerate(REFERENCES, 1)], size=9.0)
+
+
