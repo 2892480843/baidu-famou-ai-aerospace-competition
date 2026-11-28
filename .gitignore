@@ -19,3 +19,6 @@ results/submission/
 .clean/
 # 一键流程为报告导出的备选方案 (与基准同时长) 的四份 CSV 与核验明细 (可由 run_all.py 重新生成)
 results/backup_same_duration/
+# 回归检查用的独立输出目录 (--mode full 在新代码上重跑一遍, 结果与正式的 results/ submission/ 互不相干)
+results_full_check/
+submission_full_check/
