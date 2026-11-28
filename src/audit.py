@@ -185,12 +185,15 @@ def run(res_dir, team, pack, pdf):
         p1 = find(form, mine)
         p2 = find(form, from_pdf) if from_pdf is not None else None
         rows.append(dict(name=name, value=float(value), source=source, report=form, pages_log=p1, pages_pdf=p2, where=where,
-                         ok=bool(p1) and (p2 is None or bool(p2))))
+                         ok=bool(p1)))                 # 一致与否以排版记录为准; pdftotext 的检索结果只作交叉核对
     pc = [dict(name=a, mine=b, verify=d, margin_mine=e, margin_verify=g, same=bool(h)) for a, b, d, e, g, h in peak_check(c, V, lim)]
     res = dict(pdf=str(pdf), pages=pdf_pages(pdf), pages_logged=len(mine), items=len(rows), consistent=sum(r["ok"] for r in rows),
                pdf_text="pdftotext" if from_pdf is not None else "none", peak_rows=pc, rows=rows, team=team)
-    res["ok"] = (res["consistent"] == res["items"] and all(z["same"] for z in pc) and res["pages"] == res["pages_logged"]
-                 and (from_pdf is None or len(from_pdf) == res["pages"]))
+    # pdf_consistent: 用 pdftotext 从 PDF 抽文本的交叉核对与排版记录是否吻合. pdftotext 各版本的行为不尽相同, 所以它只提示不拦截:
+    # ok 只看排版记录 (它记的就是画到页面上的文字) 与峰值复算; strict_ok 另外要求交叉核对也吻合 (单独运行的脚本用).
+    res["pdf_consistent"] = from_pdf is None or (len(from_pdf) == res["pages"] == res["pages_logged"] and all(r["pages_pdf"] for r in rows))
+    res["ok"] = res["consistent"] == res["items"] and all(z["same"] for z in pc) and res["pages_logged"] > 0
+    res["strict_ok"] = res["ok"] and res["pdf_consistent"] and res["pages"] == res["pages_logged"]
     (R_ / "report_number_audit.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (R_ / "report_number_audit.md").write_text(markdown(res, rows), encoding="utf-8")
     return res
@@ -210,6 +213,9 @@ def markdown(res, rows):
              res["items"], res["consistent"], res["items"] - res["consistent"], "逐项相同" if same else "有不一致项"), "",
          "## 一、关键数字", "",
          "| # | 量 | 独立取值 | 取值的出处 | 报告里的写法 | 页码 | PDF 核对 | 结果 | 所在位置 |", "|---|---|---|---|---|---|---|---|---|"]
+    if not res.get("pdf_consistent", True):           # 交叉核对与排版记录对不上: 紧接在结论那一行后面单独提一行
+        k = next(i for i, z in enumerate(L) if z.startswith("## 一、"))
+        L[k:k] = ["- **交叉核对不一致**：用 pdftotext 从 PDF 抽出的文本与排版记录对不上（“PDF 核对”一列里有“未找到”），请翻到对应页人工看一眼。", ""]
     for i, r in enumerate(rows, 1):
         L.append("| %d | %s | %.7g | %s | `%s` | %s | %s | %s | %s |" % (
             i, r["name"], r["value"], r["source"], r["report"], "、".join(map(str, r["pages_log"])) or "未找到",

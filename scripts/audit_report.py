@@ -26,7 +26,9 @@ def main():
     for z in out["peak_rows"]:
         if not z["same"]:
             print("  峰值不一致: %s 本模块 %.6f, 校验器 %.6f" % (z["name"], z["mine"], z["verify"]))
-    return 0 if out["ok"] else 1
+    if not out["pdf_consistent"]:
+        print("  交叉核对不一致: pdftotext 抽出的 PDF 文本与排版记录对不上 (页数 %s, 排版记录 %s 页)" % (out["pages"], out["pages_logged"]))
+    return 0 if out["strict_ok"] else 1
 
 
 if __name__ == "__main__":

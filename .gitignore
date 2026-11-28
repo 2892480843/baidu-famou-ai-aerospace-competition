@@ -22,3 +22,12 @@ results/backup_same_duration/
 # 回归检查用的独立输出目录 (--mode full 在新代码上重跑一遍, 结果与正式的 results/ submission/ 互不相干)
 results_full_check/
 submission_full_check/
+# 思源黑体的原始字体 (重建随包字体子集用, 两个文件共 33 MB, 不入库; 下载地址见 scripts/build_fonts.py)
+.fonts_src/
+# 编码模拟与降级路径测试的独立输出目录
+results_gbk/
+submission_gbk/
+results_degrade/
+submission_degrade/
+results_enc/
+submission_enc/

@@ -89,10 +89,12 @@ class Recorder:
         missing = [] if cov is None else [
             dict(char=ch, codepoint="U+%04X" % ord(ch), examples=sorted(s for s in plain if ch in s)[:3]) for ch in sorted(chars) if ord(ch) not in cov]
         math_bad = sorted(s for s in formulas if non_ascii(s))
-        return dict(fonts=list(FONTS), covered=0 if cov is None else len(cov), hooked=bool(self._undo) if hooked is None else bool(hooked),
+        hooked = bool(hooked if hooked is not None else self._hooked)
+        ran = cov is not None and hooked and bool(self.texts)      # 核对是不是真的做了 (渲染器挂上了、字体文件在、记到了文字)
+        return dict(fonts=list(FONTS), covered=0 if cov is None else len(cov), hooked=hooked, ran=ran,
                     strings=len(self.texts) + len(self.math), non_ascii_chars=len(chars),
                     missing=missing, missing_chars="".join(m["char"] for m in missing), math_with_non_ascii=math_bad,
-                    ok=cov is not None and bool(hooked if hooked is not None else self._hooked) and bool(self.texts) and not missing and not math_bad)
+                    ok=ran and not missing and not math_bad)
 
     def summary(self, audit):
         """一行文字的结论 (控制台与报错信息用)."""
@@ -100,6 +102,8 @@ class Recorder:
             return "没能挂上渲染器, 未核对"
         if not audit["covered"]:
             return "随包字体文件缺失"
+        if not audit.get("ran"):
+            return "没有记录到任何文字, 未核对"
         s = "画出 %d 个字符串, 非 ASCII 字符 %d 个, 随包字体 (%d 个字) 缺 %d 个" % (
             audit["strings"], audit["non_ascii_chars"], audit["covered"], len(audit["missing"]))
         if audit["missing"]:

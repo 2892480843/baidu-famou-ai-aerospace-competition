@@ -7,6 +7,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+for _s in (sys.stdout, sys.stderr):           # 控制台编码 (如 Windows 的 GBK) 里没有的字符用问号代替, 不让一行打印中断整个流程
+    if hasattr(_s, "reconfigure"):
+        _s.reconfigure(errors="replace")
+
 from src.run import main  # noqa: E402
 
 if __name__ == "__main__":

@@ -595,6 +595,9 @@ def main():
     ap.add_argument("--skip-replay", action="store_true")
     ap.add_argument("--json", default=None, help="核验明细输出路径")
     args = ap.parse_args()
+    for _s in (sys.stdout, sys.stderr):           # 控制台编码 (如 Windows 的 GBK) 里没有的字符用问号代替, 不让一行打印中断整个流程
+        if hasattr(_s, "reconfigure"):
+            _s.reconfigure(errors="replace")
     try:
         rep = verify(args.data, args.dir, args.id, args.az, args.dt, args.skip_replay, args.json)
     except Exception as exc:  # noqa: BLE001

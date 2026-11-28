@@ -414,6 +414,9 @@ def test_audit():
 
 
 def main(pkg):
+    for _s in (sys.stdout, sys.stderr):           # 控制台编码 (如 Windows 的 GBK) 里没有的字符用问号代替, 不让一行打印中断整个流程
+        if hasattr(_s, "reconfigure"):
+            _s.reconfigure(errors="replace")
     dp = params.DataPack(Path(pkg))
     R, lim = dp.load()
     tab = aero.AeroTable.load(dp.aero_table)

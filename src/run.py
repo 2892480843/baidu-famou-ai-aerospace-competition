@@ -85,7 +85,10 @@ def run_tests(data, log, slow=True):
     """单元测试 (子进程). 返回是否全过."""
     cmd = [sys.executable, str(ROOT / "tests" / "test_units.py"), str(data)] + (["--slow"] if slow else [])
     t0 = time.perf_counter()
-    r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+    # 父子进程之间约定用 UTF-8: 子进程的输出是管道时, 它的编码默认取系统区域设置, 与父进程解码用的编码不一定相同
+    # (中文 Windows 上是 GBK, 两者碰巧一致; 一旦不一致就是 UnicodeDecodeError, 流程在第一步就中断)
+    r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     tail = (r.stdout.strip().splitlines() or ["(无输出)"])[-1]
     log.add("单元测试", time.perf_counter() - t0, ok=r.returncode == 0, summary=tail)
     print("[单元测试] %s" % tail, flush=True)
@@ -177,7 +180,7 @@ def step_export(data, res, log, team, final_path, cand_dir):
     return tag_safe, x_safe
 
 
-def step_package(res, submit, team, pages, minutes):
+def step_package(res, submit, team, pages, minutes, audit_note=""):
     """阶段 F: 图表包与代码包, 七项交付物整理到提交目录, 写提交前检查清单."""
     F = stages.load(res / "analysis" / "final.json")
     V = stages.load(res / ("verify_%s.json" % team))
@@ -201,12 +204,14 @@ def step_package(res, submit, team, pages, minutes):
     check_readme(F)                                # README 里手写的几个结果数字必须与定稿汇总一致
     checks = len(V["checks"])
     failed = sum(not c["passed"] for c in V["checks"])
-    NA = stages.load(res / "report_number_audit.json")           # 关键数字的自动对照 (出报告后做的那一项)
+    if not audit_note:                                            # 没给结论文字时从对照结果文件里取
+        NA = stages.load(res / "report_number_audit.json")
+        audit_note = "%d 项关键数字的自动对照，一致 %d 项" % (NA["items"], NA["consistent"])
     (sub / "提交前检查清单.md").write_text(CHECKLIST.format(
         team=team, idnote=(ID_NOTE_PLACEHOLDER if team == "XXXX" else ID_NOTE_REAL).format(team=team),
         payload="%.1f" % F["payload_fine"], pages=pages, checks=checks, failed=failed, mode=minutes[0],
         minutes="%.1f 分钟" % minutes[1], rows=F["nodes"]["rows"], nodes=F["nodes"]["phi"] + F["nodes"]["psi"],
-        audit_n=NA["items"], audit_ok=NA["consistent"], audit_file="results/report_number_audit.md",
+        audit_note=audit_note, audit_file="results/report_number_audit.md",
         selfcheck=_selfcheck_lines(report_build.selfcheck_rows())),
         encoding="utf-8")
     return clear_stale(sub, team)
@@ -288,7 +293,7 @@ CHECKLIST = """# 提交前检查清单（队号：{team}）
 - [ ] **程序表**：`program_{team}.csv` 的行数与两通道折点合计都不超过 12（当前 {rows} 行、{nodes} 个折点）。
 - [ ] **一键运行**：在干净环境里解压 `code_{team}.zip`，`python run_all.py --data <数据包目录> --id <队号>` 能在 30 分钟内跑完
       （打包前最后一次运行用的是 {mode}，耗时 {minutes}）。
-- [ ] **人工抽查 10 分钟**：打开 `{audit_file}`（{audit_n} 项关键数字的自动对照，一致 {audit_ok} 项），按“页码”一列任选 5 项翻到报告，
+- [ ] **人工抽查 10 分钟**：打开 `{audit_file}`（{audit_note}），按“页码”一列任选 5 项翻到报告，
       对照“取值的出处”一列自己复算后，勾掉对照表第三节里的条目。AI 不能替人签字；抽查后把结果如实记进 `AI协作日志.md` 的“人工核验”一栏，
       并在报告的 AI 协作说明里更新这一句。
 - [ ] **AI 协作说明**（报告第 10 节）属实；做过人工核验的话补进去。`决策记录.md`、`AI协作日志.md` 按赛题要求一并提交。
@@ -360,27 +365,45 @@ def main(argv=None):
     log.add("报告", time.perf_counter() - t0, pages=pages)
     print("[报告] %d 页, %.0fs" % (pages, time.perf_counter() - t0), flush=True)
     # 随包字体子集只含代码里用到的字符: 报告里出现子集没有的字, 换到没有中文字体的机器上就是豆腐块
-    audit = glyphs_rec.stop()
+    # 自检的原则: 确实查出问题才拦截; 没法执行 (渲染器挂不上、字体文件读不了) 只提示, 不能因为一道自检让评委的机器打包失败
+    try:
+        audit = glyphs_rec.stop()
+    except Exception as exc:  # noqa: BLE001
+        audit = dict(hooked=False, ran=False, covered=0, strings=0, non_ascii_chars=0, missing=[], missing_chars="", math_with_non_ascii=[],
+                     ok=False, error="%s: %s" % (type(exc).__name__, exc))
     stages.dump(audit, res / "glyph_check.json")
-    log.add("字体覆盖自检", 0.0, ok=audit["ok"], missing=audit["missing_chars"])
+    log.add("字体覆盖自检", 0.0, ok=audit["ok"], ran=audit["ran"], missing=audit["missing_chars"])
     print("[字体] %s" % glyphs_rec.summary(audit), flush=True)
-    if not audit["ok"]:
+    if audit["ran"] and not audit["ok"]:
         raise SystemExit("报告用字不在随包字体子集里, 中断: %s\n  处理办法: 用 scripts/build_fonts.py 重新生成字体子集 (需要思源黑体的原始字体文件), "
                          "或者把缺字的句子换一个说法." % glyphs_rec.summary(audit))
+    if not audit["ran"]:
+        print("提示: 字体覆盖自检这次没能执行 (见 glyph_check.json), 不影响交付物", flush=True)
     # 报告里的关键数字与交付文件对不上就不打包: 关键数字从交付的四份 CSV 与结果文件里独立取值, 再到报告的逐页文字里检索 (人工抽查通道)
     t0 = time.perf_counter()
-    na = numaudit.run(res, args.id, data, res / "submission" / ("report_%s.pdf" % args.id))
-    log.add("报告数字对照", time.perf_counter() - t0, ok=na["ok"], consistent=na["consistent"], items=na["items"])
-    print("[数字对照] %d 项关键数字, 一致 %d 项; 按 traj 表列复算的约束峰值与独立校验器%s; 对照表在 %s" % (
-        na["items"], na["consistent"], "逐项相同" if all(z["same"] for z in na["peak_rows"]) else "有不一致项",
-        res / "report_number_audit.md"), flush=True)
-    if not na["ok"]:
+    try:
+        na = numaudit.run(res, args.id, data, res / "submission" / ("report_%s.pdf" % args.id))
+    except Exception as exc:  # noqa: BLE001  对照本身出错同样只提示: 交稿前另有单独运行的脚本把关
+        na = None
+        log.add("报告数字对照", time.perf_counter() - t0, ok=False, ran=False)
+        print("提示: 报告数字对照这次没能执行 (%s: %s), 不影响交付物; 交稿前请单独运行 python scripts/audit_report.py" % (type(exc).__name__, exc), flush=True)
+    if na is not None:
+        log.add("报告数字对照", time.perf_counter() - t0, ok=na["ok"], consistent=na["consistent"], items=na["items"])
+        print("[数字对照] %d 项关键数字, 一致 %d 项; 按 traj 表列复算的约束峰值与独立校验器%s; 对照表在 %s" % (
+            na["items"], na["consistent"], "逐项相同" if all(z["same"] for z in na["peak_rows"]) else "有不一致项",
+            res / "report_number_audit.md"), flush=True)
+    if na is not None and not na["ok"]:
         raise SystemExit("报告里的关键数字与交付文件对不上, 中断: " + "、".join(
             "%s 应写作 %s" % (r["name"], r["report"]) for r in na["rows"] if not r["ok"]) + " " + "、".join(
             "峰值 %s" % z["name"] for z in na["peak_rows"] if not z["same"]) + " (明细见 report_number_audit.md)")
+    audit_note = ("%d 项关键数字的自动对照，一致 %d 项" % (na["items"], na["consistent"])) if na is not None else \
+        "本次运行没能完成自动对照，交稿前请单独运行 python scripts/audit_report.py"
+    if na is not None and not na["pdf_consistent"]:
+        print("提示: 用 pdftotext 从 PDF 抽文本的交叉核对与排版记录不一致 (pdftotext 各版本行为不同, 以排版记录为准), 明细见 report_number_audit.md",
+              flush=True)
     total = (time.perf_counter() - t_start) / 60.0
     t0 = time.perf_counter()
-    stale = step_package(res, ROOT / args.submit, args.id, pages, (args.mode, total))
+    stale = step_package(res, ROOT / args.submit, args.id, pages, (args.mode, total), audit_note)
     log.add("打包", time.perf_counter() - t0)
     if stale:
         print("提示: 提交目录里上一轮生成的 %d 套旧队号文件已清掉 (现在是 %d 项, 队号 %s)" % (stale, len(DELIVERY_FILES), args.id), flush=True)

@@ -1,5 +1,5 @@
 {
- "pdf": "/Users/a111/chen/竞赛/“百度伐谋杯”AI+航天大赛/赛题一决赛/results/submission/report_XXXX.pdf",
+ "pdf": "results/submission/report_XXXX.pdf",
  "pages": 22,
  "pages_logged": 22,
  "items": 25,
@@ -450,5 +450,7 @@
   }
  ],
  "team": "XXXX",
- "ok": true
+ "pdf_consistent": true,
+ "ok": true,
+ "strict_ok": true
 }
