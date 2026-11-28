@@ -52,7 +52,7 @@ def mark_events(ax, res, t_max=None, numbers=True):
 def _save(fig, path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=DPI)
+    fig.savefig(path, dpi=DPI, bbox_inches="tight")      # 报告用图紧裁 (显式写出, 不靠全局设置)
     import matplotlib.pyplot as plt
     plt.close(fig)
     return str(path)
@@ -357,8 +357,12 @@ def _family(cands):
     return sorted(good, key=lambda c: c["vector"]["tb1"])
 
 
-def fig_pareto(cands, base, path):
-    """图: 载荷随入轨时刻 (Pareto 前沿): 延续路径与滑行时长网格上的全部可行候选."""
+def fig_pareto(cands, base, path, alt=None):
+    """图: 载荷随入轨时刻 (Pareto 前沿): 延续路径与滑行时长网格上的全部可行候选.
+
+    alt: 与基准弹道同时长的备选方案 dict(tf, payload); 给出时把它也标出来, 并在两个点旁注明入轨时刻
+    (飞行时间口径的两个代表点: 选定方案与同时长备选, 决策记录 #12).
+    """
     plt = plots.setup()
     _style(plt)
     good = [c for c in cands if c.get("feasible") and c.get("tl")]
@@ -370,6 +374,12 @@ def fig_pareto(cands, base, path):
     peak = max(good, key=lambda c: c["payload_fine"])
     a.plot(peak["tl"]["tf"], peak["payload_fine"], "*", ms=12, color="C3", label="选定方案 %.1f kg" % peak["payload_fine"])
     a.plot(base["tf"], base["payload"], "D", ms=5, color="0.2", label="基准弹道 %.1f kg" % base["payload"])
+    if alt:
+        a.plot(alt["tf"], alt["payload"], "p", ms=8, color="C2", label="与基准同时长 %.1f kg" % alt["payload"])
+        a.annotate("入轨 %.1f s" % alt["tf"], (alt["tf"], alt["payload"]), fontsize=6.5, color="C2", ha="right",
+                   textcoords="offset points", xytext=(-9, 10))
+        a.annotate("入轨 %.1f s" % peak["tl"]["tf"], (peak["tl"]["tf"], peak["payload_fine"]), fontsize=6.5, color="C3", ha="right",
+                   textcoords="offset points", xytext=(-10, -17))
     a.set_xlim(380.0, 1720.0)
     a.set_ylim(4800.0, 10600.0)
     a.set_xlabel("入轨时刻 $t_f$ (s)")

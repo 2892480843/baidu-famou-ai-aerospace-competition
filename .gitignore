@@ -17,3 +17,5 @@ results/figs/
 results/submission/
 # 干净环境复现测试的临时目录 (新建的虚拟环境与解压出来的代码包), 测完即删
 .clean/
+# 一键流程为报告导出的备选方案 (与基准同时长) 的四份 CSV 与核验明细 (可由 run_all.py 重新生成)
+results/backup_same_duration/

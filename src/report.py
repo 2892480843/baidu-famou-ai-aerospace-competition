@@ -159,18 +159,18 @@ class Doc:
         self.fig.text((A4[0] - MR) / A4[0], 0.40 / A4[1], "第 %d 页" % n, ha="right", va="bottom", fontsize=8.0, color="0.3")
         if self.png_dir is not None:
             self.png_dir.mkdir(parents=True, exist_ok=True)
-            self.fig.savefig(self.png_dir / ("page_%02d.png" % n), dpi=100)
+            self.fig.savefig(self.png_dir / ("page_%02d.png" % n), dpi=100, bbox_inches=self.fig.bbox_inches)
         self.pages.append(self.fig)
 
     def save(self):
-        """写出 PDF, 返回页数 (还排着队的图表另起一页放完)."""
+        """写出 PDF, 返回页数 (还排着队的图表另起一页放完). 每一页都是完整的 A4 (显式用整页画布, 不受 savefig.bbox 设置的影响)."""
         while self.pending:
             self.new_page()
         self._finish_page()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with PdfPages(str(self.path), metadata=dict(Title=self.title, Creator="Matplotlib")) as pdf:
             for f in self.pages:
-                pdf.savefig(f)
+                pdf.savefig(f, bbox_inches=f.bbox_inches)
         n = len(self.pages)
         plt.close("all")
         return n

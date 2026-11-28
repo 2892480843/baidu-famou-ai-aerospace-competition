@@ -2,6 +2,8 @@
 
 赛题一（命题单位：千亿航天）决赛提交的代码包。在赛题给定的模型与全部约束下，500 km、55° 圆轨道的入轨有效载荷为
 **9943.4 kg**（基准弹道 8214.7 kg，提高 21.0%）。二级一次点火 195.2 s，惯性滑行 1238.9 s，二次点火 4.2 s，入轨时刻 1607.5 s。
+赛题说明不限制飞行时间（约束清单里没有这一项，一次点火时长与滑行时长是设计自由度）。与基准弹道同时长的方案（滑行 352.13 s，入轨 721.2 s）
+载荷 8850.1 kg，满足同样的全部约束，作为备选由同一条命令一并导出并核验。
 
 本 README 说明怎么运行、目录里有什么、结果文件按什么口径生成，以及哪些是现算、哪些读存档。
 
@@ -14,7 +16,8 @@
   这五个 Python 版本上都跑通过默认方式，生成的四份 CSV 与提交版逐字节相同（Python 3.10 下 Matplotlib 是 3.10.9，报告的渲染略有差别）。
 - 报告和图表由 Matplotlib 直接排成 PDF / PNG，不需要 Word、LaTeX 或 pandoc。中文用的是随包附带的开源字体子集
   （思源黑体 Noto Sans CJK SC，SIL OFL 许可，见 `assets/fonts/OFL.txt`），不依赖系统字体；只有重新生成字体子集的
-  `scripts/build_fonts.py` 会用到 Matplotlib 的依赖 fontTools。
+  `scripts/build_fonts.py` 会用到 Matplotlib 的依赖 fontTools。一键流程出完报告后会核对报告里实际画出来的每个字都在子集里
+  （`results/glyph_check.json`），缺字就中断。
 - 数据包不在代码包里，运行时用 `--data` 给出数据包目录。
 
 安装与运行：
@@ -39,8 +42,9 @@ python run_all.py --data <数据包目录> --id <队号>
 输出：
 
 - `<结果目录>/`（默认 `results/`）：`submission/` 下的四份 CSV 与报告 PDF、`figs/report/`（报告用图）、`figs/candidates/`（每个候选一页概览）、
-  `analysis/`（各项分析的 JSON / CSV）、`verify_<队号>.json`（校验明细）、`baseline_replay.json`（与参考弹道的对数）、
-  `run_log.json`（每一步的耗时）、`environment.json`。
+  `analysis/`（各项分析的 JSON / CSV）、`backup_same_duration/`（与基准弹道同时长的备选方案四份 CSV 及其核验明细，不进提交目录）、
+  `verify_<队号>.json`（校验明细）、`baseline_replay.json`（与参考弹道的对数）、
+  `glyph_check.json`（报告用字是否都在随包字体子集里的自检）、`run_log.json`（每一步的耗时）、`environment.json`。
 - `<提交目录>/`（默认 `submission/`）：七项交付物——`report_<队号>.pdf`、`code_<队号>.zip`、`traj_<队号>.csv`、`orbit_<队号>.csv`、
   `events_<队号>.csv`、`program_<队号>.csv`、`figs_<队号>.zip`，以及 `提交前检查清单.md`。
 

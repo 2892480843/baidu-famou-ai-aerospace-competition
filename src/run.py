@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import evaluate, pipeline, report_build, stages
+from . import evaluate, glyphs, pipeline, report_build, stages
 
 ROOT = Path(__file__).resolve().parents[1]
 CODE_FILES = ["run_all.py", "verify.py", "README.md", "requirements.txt",       # 代码包里的顶层文件
@@ -162,6 +162,15 @@ def step_export(data, res, log, team, final_path, cand_dir):
     print("[导出与校验] 载荷 %.3f kg; 独立校验器 %d 项, 未通过 %d 项" % (x[0], len(rep.items), len(rep.failed)), flush=True)
     if rep.failed:
         raise SystemExit("独立校验器有未通过项: " + "、".join(c["check"] for c in rep.failed))
+    # 飞行时间口径的备选 (决策记录 #12): 与基准弹道同时长的可行候选也导出并过独立校验器, 报告引用它的结果; 不进提交目录
+    t0 = time.perf_counter()
+    backup = stages.backup_export(data, cand_dir, res / "backup_same_duration")
+    stages.dump(backup, res / "analysis" / "backup_same_duration.json")
+    log.add("备选方案导出与校验", time.perf_counter() - t0, available=backup["available"],
+            payload=backup.get("payload_fine"), failed=len(backup.get("failed", [])))
+    print("[备选方案] %s" % ("与基准同时长的候选 %s: 载荷 %.3f kg, 入轨 %.2f s, 独立校验器 %d 项未通过 %d 项" % (
+        backup["tag"], backup["payload_fine"], backup["tl"]["tf"], backup["checks"], len(backup["failed"])) if backup["available"]
+        else "与基准同时长的候选 %s 不可用: %s" % (backup["tag"], backup["reason"])), flush=True)
     return tag_safe, x_safe
 
 
@@ -292,12 +301,21 @@ def main(argv=None):
     which = "compute" if args.resolve_sensitivity else str(ROOT / "design" / "sensitivity_resolved.json")
     stages.analysis_stage(data, final_path, cand_dir / ("%s.json" % tag_safe), ROOT / "design" / "layouts", res, log, 25, which,
                           ROOT / "design" / "sensitivity_resolved.json" if (args.update_archive and args.resolve_sensitivity) else None)
+    glyphs_rec = glyphs.Recorder().start()             # 字体覆盖自检: 记下出图与报告实际画出来的文字
     stages.figures_stage(data, final_path, cand_dir, res, log)
     t0 = time.perf_counter()
     pages = report_build.build(res, res / "submission" / ("report_%s.pdf" % args.id), args.id, data, None,
                                res / "figs" / "pages" if args.png else None)
     log.add("报告", time.perf_counter() - t0, pages=pages)
     print("[报告] %d 页, %.0fs" % (pages, time.perf_counter() - t0), flush=True)
+    # 随包字体子集只含代码里用到的字符: 报告里出现子集没有的字, 换到没有中文字体的机器上就是豆腐块
+    audit = glyphs_rec.stop()
+    stages.dump(audit, res / "glyph_check.json")
+    log.add("字体覆盖自检", 0.0, ok=audit["ok"], missing=audit["missing_chars"])
+    print("[字体] %s" % glyphs_rec.summary(audit), flush=True)
+    if not audit["ok"]:
+        raise SystemExit("报告用字不在随包字体子集里, 中断: %s\n  处理办法: 用 scripts/build_fonts.py 重新生成字体子集 (需要思源黑体的原始字体文件), "
+                         "或者把缺字的句子换一个说法." % glyphs_rec.summary(audit))
     total = (time.perf_counter() - t_start) / 60.0
     t0 = time.perf_counter()
     stale = step_package(res, ROOT / args.submit, args.id, pages, (args.mode, total))

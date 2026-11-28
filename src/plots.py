@@ -15,7 +15,10 @@ G0 = 9.80665
 
 
 def setup():
-    """Agg 后端 + 中文字体 (与报告同一套: 优先随代码附带的思源黑体子集, 其次系统字体) + 数学字体. 返回 pyplot."""
+    """Agg 后端 + 中文字体 (与报告同一套: 优先随代码附带的思源黑体子集, 其次系统字体) + 数学字体. 返回 pyplot.
+
+    需要紧裁的图在 savefig 里显式写 bbox_inches="tight"; 不改全局的 savefig.bbox, 否则出图之后再排报告, 报告的每一页都会被裁掉页边距, 不再是 A4.
+    """
     import matplotlib
     matplotlib.use("Agg")
     from . import report
@@ -24,7 +27,6 @@ def setup():
         report._FONTS_READY = True
     import matplotlib.pyplot as plt
     plt.rcParams["figure.dpi"] = 130
-    plt.rcParams["savefig.bbox"] = "tight"
     return plt
 
 
@@ -146,7 +148,7 @@ def overview(sim, res, az, path, title=""):
     a.legend(fontsize=7)
     a.grid(alpha=0.3)
     fig.tight_layout()
-    fig.savefig(path)
+    fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
     return path
 
@@ -171,6 +173,6 @@ def compare(sim, ref, opt, az_ref, az_opt, path, labels=("基准", "优化")):
         a.grid(alpha=0.3)
         a.legend(fontsize=8)
     fig.tight_layout()
-    fig.savefig(path)
+    fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
     return path

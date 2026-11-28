@@ -1,0 +1,14 @@
+{
+ "fonts": [
+  "NotoSansCJKsc-Regular-Subset.otf",
+  "NotoSansCJKsc-Bold-Subset.otf"
+ ],
+ "covered": 988,
+ "hooked": true,
+ "strings": 1868,
+ "non_ascii_chars": 664,
+ "missing": [],
+ "missing_chars": "",
+ "math_with_non_ascii": [],
+ "ok": true
+}

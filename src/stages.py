@@ -19,6 +19,8 @@ from . import analysis, design, evaluate, export, geometry, optimize, params, pi
 from .simulate import EV_IGN, EV_MECO, EV_RESTART, EV_SECO1, EV_TF, Program, Simulator
 
 SAFE_RANGE = 87.5                       # 安全起点: 二次点火处航程角上限 (度)
+SAME_DURATION_TAG = "tcoast_%.2f" % params.BASELINE["tcoast"]     # 与基准弹道滑行时长相同的候选: 飞行时间口径的备选 (决策记录 #12)
+BACKUP_TEAM = "ALT"                     # 备选方案四份 CSV 的文件名后缀 (只放在结果目录, 不进提交目录)
 CORNER_INSET = 0.01                     # 容差角点向内缩的比例 (与过程约束的内缩裕度同量级)
 SING_TB1 = 197.0                        # 越过参考系奇异点的那支解: 实验用的一次点火时长 (s)
 INMET = dict(qmax="q_max", alp_max="alpha_max", alp_tr="alpha_tr", nx1="nx1_max", nx2="nx2_max", nymax="ny_max",
@@ -126,6 +128,37 @@ def pick_safe(cand_dir, layout):
     if best is None:
         raise RuntimeError("存档候选里没有航程角不超过 %.1f 度的可行点" % SAFE_RANGE)
     return best[0], np.array([best[2]["vector"][n] for n in design.NAMES]), best[2]
+
+
+def backup_export(pack, cand_dir, out_dir):
+    """飞行时间口径的备选 (决策记录 #12): 把与基准弹道滑行时长相同的那个可行候选也导出成四份 CSV, 并由独立校验器核验.
+
+    规则不限制飞行时间, 主方案取载荷最大者; 若评审按 "与基准弹道同时长" 认定, 用的是这个候选. 文件写到 <结果目录>/backup_same_duration/
+    下 (后缀 ALT), 不进提交目录. 候选不存在或不可行时 available=False, 报告据此如实说明.
+    """
+    import contextlib
+    import io
+    import shutil
+    import verify
+    path = Path(cand_dir) / ("%s.json" % SAME_DURATION_TAG)
+    if not path.exists():
+        return dict(available=False, tag=SAME_DURATION_TAG, reason="候选目录里没有这个点")
+    x, cand = evaluate.load_design(path)
+    if not cand.get("feasible"):
+        return dict(available=False, tag=SAME_DURATION_TAG, reason="候选不可行: " + ",".join(cand.get("violations") or []),
+                    payload_fine=float(cand["payload_fine"]))
+    out_dir = Path(out_dir)
+    if out_dir.is_dir():
+        shutil.rmtree(out_dir)
+    res = export.export_all(evaluate.get_simulator(pack, cand["layout"]), x, out_dir, BACKUP_TEAM, dt=0.1)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):              # 核验明细逐条进 JSON, 控制台只留一行摘要
+        rep = verify.verify(pack, out_dir, BACKUP_TEAM, None, 0.1, False, out_dir / ("verify_%s.json" % BACKUP_TEAM))
+    return dict(available=True, tag=SAME_DURATION_TAG, layout=cand["layout"], vector=cand["vector"], payload_fine=float(res.payload()),
+                tl=dict(res.tl), endpoint=list(res.endpoint()), met={k: float(res.met[k]) for k in evaluate.MET_KEYS},
+                active=evaluate.active_set(evaluate.digest(res, evaluate.get_simulator(pack, cand["layout"]).R.re)),
+                checks=len(rep.items), failed=[c["check"] for c in rep.failed], verify_metrics=rep.metrics,
+                files=sorted(p.name for p in out_dir.iterdir()))
 
 
 # ---------------------------------------------------------------- 阶段 D: 分析
@@ -349,6 +382,7 @@ def figures_stage(pack, final_path, cand_dir, res_dir, log):
     sens = load(A / "sensitivity.json")
     j2 = load(A / "j2.json")
     rec = load(A / "recovery.json")
+    backup = load(A / "backup_same_duration.json")
     cands = figs.load_candidates(cand_dir)
     made = {}
     t0 = time.perf_counter()
@@ -358,7 +392,8 @@ def figures_stage(pack, final_path, cand_dir, res_dir, log):
     made["program"] = figs.fig_program(sim, res, float(x[1]), out / "fig_program.png")
     made["ground"] = figs.fig_ground(sim, res, res_b, out / "fig_ground.png")
     made["compare"] = figs.fig_compare(sim, res, float(x[1]), res_b, params.BASELINE["az"], out / "fig_compare.png")
-    made["pareto"] = figs.fig_pareto(cands, dict(tf=res_b.tl["tf"], payload=res_b.payload()), out / "fig_pareto.png")
+    alt = dict(tf=backup["tl"]["tf"], payload=backup["payload_fine"]) if backup.get("available") else None     # 与基准同时长的备选
+    made["pareto"] = figs.fig_pareto(cands, dict(tf=res_b.tl["tf"], payload=res_b.payload()), out / "fig_pareto.png", alt)
     made["family"] = figs.fig_family(cands, out / "fig_family.png", limit_deg=pipeline.RANGE_LIMIT)
     made["loss"] = figs.fig_loss(loss, out / "fig_loss.png")
     made["sensitivity"] = figs.fig_sensitivity(sens, out / "fig_sensitivity.png")

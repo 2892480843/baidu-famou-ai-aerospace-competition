@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from . import design, optimize, params, report
+from .atmosphere import H_CUT
 
 DARK = report.DARK
 PHASE_CN = dict(stage1="一级动力段", coast1="级间滑行段", burn1="二级一次点火段", coast2="二级滑行段", burn2="二级二次点火段")
@@ -96,6 +97,26 @@ def perigee(endpoint, R):
     return (2.0 * a - r - R.re) / 1e3
 
 
+def alt_info(C):
+    """飞行时间口径的备选: 与基准弹道滑行时长相同的可行候选. 一键流程把它的四份数据也导出并过独立校验器
+    (results/analysis/backup_same_duration.json), 这里的数都取自那次导出与核验."""
+    B = C["backup"]
+    if not B["available"]:
+        return dict(ok=False, reason=B["reason"])
+    base = C["loss"]["payload"]["baseline"]
+    m = B["met"]
+    return dict(ok=True, tag=B["tag"], tcoast=f(B["vector"]["tcoast"], 2), tf=f(B["tl"]["tf"], 1), payload=f(B["payload_fine"], 1),
+                gain=f(100.0 * (B["payload_fine"] / base - 1.0), 1), checks=B["checks"], failed=len(B["failed"]),
+                met="动压 %s kPa、跨声速攻角 %s°、攻角 %s°、一级轴向过载 %s g" % (f(m["qmax"] / 1e3, 3), f(m["alp_tr"], 3), f(m["alp_max"], 3), f(m["nx1"], 3)))
+
+
+# 规则对飞行时间的依据 (赛题说明原文, 不是计算结果): 4.7 节的约束清单里没有飞行时间, 4.8 节把一次点火时长与滑行时长列为设计自由度,
+# 2.2 节拓展模块第 5 项是载荷与入轨时间的 Pareto 前沿. 摘要、第 1 节、第 6 节与结论引用同一段依据 (决策记录 #12).
+RULE_TIME = ("赛题说明没有限制飞行时间：4.7 节的约束只有终端、过程、控制三类，涉及时序的只有抛罩高度与“关机—分离—点火”的固定时延；"
+             "4.8 节第 3 条写明“关机与点火时序（一级关机方式、一次点火时长、滑行时长）除上述固定时延外均为设计自由度”；"
+             "2.2 节拓展模块第 5 项要求“在最大入轨载荷与最短入轨时间之间给出 Pareto 前沿”。")
+
+
 def collect(res_dir, team, pack, design_dir=None):
     """读入报告要用的全部结果 -> 上下文字典. 缺哪个文件就直接报错, 不用默认值顶替."""
     R = Path(res_dir)
@@ -105,7 +126,7 @@ def collect(res_dir, team, pack, design_dir=None):
     want = dict(F=A / "final.json", V=R / ("verify_%s.json" % team), G1=R / "baseline_replay.json", loss=A / "loss.json",
                 sens=A / "sensitivity.json", j2=A / "j2.json", rec=A / "recovery.json", rob=A / "robustness.json",
                 sing=A / "singularity.json", repro=A / "reproducibility.json", de=R / "de_check.json", timing=A / "optimize_timing.json",
-                env=R / "environment.json")
+                env=R / "environment.json", backup=A / "backup_same_duration.json")
     missing = [str(p) for p in want.values() if not p.exists()]
     if missing:
         raise FileNotFoundError("报告需要的结果文件缺失: " + "; ".join(missing))
@@ -123,6 +144,7 @@ def collect(res_dir, team, pack, design_dir=None):
 def cover(d, C):
     F, L, V, tl = C["F"], C["loss"], C["V"], C["F"]["tl"]
     base = L["payload"]["baseline"]
+    alt = alt_info(C)
     d.spacer(0.50)
     d.para("考虑多约束条件的火箭弹道优化与载荷能力评估", size=17, indent=False, align="center", bold=True, lead=1.5, after=0.06, color=DARK)
     d.para("技术报告（赛题一 · 决赛）", size=12.5, indent=False, align="center", after=0.05)
@@ -133,10 +155,12 @@ def cover(d, C):
     d.spacer(0.12)
     d.para("**摘要**　本报告按赛题说明第四章的官方模型，把飞行程序参数化为节点表，在全部终端、过程与控制约束下求 500 km、55° 圆轨道入轨载荷的最大值。"
            "选定方案的入轨有效载荷为 **%s kg**，比基准弹道的 %s kg 提高 %s%%；发射方位角 %s°，二级一次点火 %s s、滑行 %s s、二次点火 %s s，入轨时刻 %s s。"
-           "四项终端条件都配平在规则容差的万分之一以内，过程约束全部满足；独立校验器只读四份 CSV 与数据包，%d 项核验全部通过。"
+           "四项终端条件都配平在规则容差的万分之一以内，过程约束全部满足；独立校验器只读四份 CSV 与数据包，%d 项核验全部通过。%s"
            "正文里的数字都取自 results 目录下的结果文件，表题里注明了出处。" % (
                f(F["payload_fine"]), f(base), f(100.0 * (F["payload_fine"] / base - 1.0)), f(F["az"], 4), f(F["vector"]["tb1"], 3),
-               f(F["vector"]["tcoast"], 1), f(tl["tf"] - tl["restart"], 2), f(tl["tf"], 1), len(V["checks"])), after=0.08)
+               f(F["vector"]["tcoast"], 1), f(tl["tf"] - tl["restart"], 2), f(tl["tf"], 1), len(V["checks"]),
+               ("入轨时刻晚于基准弹道是设计上的选择：赛题说明没有限制飞行时间，与基准弹道同时长的可行方案（%s kg）作为备选在第 1、6 节一并给出。" % alt["payload"])
+               if alt["ok"] else "入轨时刻晚于基准弹道，其依据见第 1 节。"), after=0.08)
 
 
 def summary(d, C):
@@ -172,6 +196,19 @@ def summary(d, C):
         "这一族弹道的尽头是赛题公式里的一个几何奇异点：式 (4-11) 的推力参考方向在飞过 90° 航程后反向。选定方案二次点火时离发射点的航程角为 %s°，"
         "求解流程把这个航程角的上限设为 %s°。" % (f(F["range"]["restart"], 2), f(F["range_limit"], 1))])
     del eo
+    # 飞行时间的口径 (决策记录 #12): 主方案入轨晚于基准, 把规则依据与同时长的备选方案写在这里
+    alt, tf_b = alt_info(C), eb["入轨(二级燃尽)"][1]
+    if alt["ok"]:
+        d.para("**飞行时间的口径**　选定方案入轨时刻 %s s，比基准弹道的 %s s 晚 %s s，多出的载荷里有滑行更长的贡献，所以把依据写在这里。%s"
+               "按这个口径，主方案取规则内载荷最大者。如果评审按“与基准弹道同时长”认定，第 6 节 Pareto 表里滑行 %s s、入轨 %s s 的方案载荷 %s kg，"
+               "比基准高 %s%%；它出自同一求解流程，满足同样的全部约束（%s），四份数据由一键流程一并导出，独立校验器 %d 项%s。"
+               "两种读法下都有满足全部约束的解。" % (
+                   f(tl["tf"], 1), f(tf_b, 1), f(tl["tf"] - tf_b, 0), RULE_TIME, alt["tcoast"], alt["tf"], alt["payload"], alt["gain"], alt["met"],
+                   alt["checks"], "核验全部通过" if not alt["failed"] else "核验中有 %d 项未通过" % alt["failed"]))
+    else:
+        d.para("**飞行时间的口径**　选定方案入轨时刻 %s s，比基准弹道的 %s s 晚 %s s，多出的载荷里有滑行更长的贡献，所以把依据写在这里。%s"
+               "按这个口径，主方案取规则内载荷最大者。本报告对应的运行里没有可用的与基准同时长的方案（%s）。" % (
+                   f(tl["tf"], 1), f(tf_b, 1), f(tl["tf"] - tf_b, 0), RULE_TIME, alt["reason"]))
 
 
 # ====================================================================== 2 模型与实现
@@ -410,7 +447,8 @@ def pareto(d, C):
     base = C["loss"]["payload"]["baseline"]
     good = sorted((r for r in C["pareto"] if r["feasible"] == "True"), key=lambda r: float(r["tf"]))
     by = {r["tag"]: r for r in good}
-    same = by["tcoast_352.13"]
+    alt = alt_info(C)
+    same = by[alt["tag"]]
     tf_b = next(e[1] for e in C["loss"]["events"]["baseline"] if e[0] == "入轨(二级燃尽)")
     shortest = min(float(r["tcoast"]) for r in good)
     d.h1("6  载荷—入轨时间 Pareto 前沿")
@@ -420,14 +458,22 @@ def pareto(d, C):
                fig_no("pareto"), f(float(good[0]["tf"]), 0), f(float(good[-1]["tf"]), 0), f(float(good[0]["payload"]), 1),
                f(float(good[-1]["payload"]), 1), f(float(same["tcoast"]), 1), f(float(same["tf"]), 1), f(tf_b, 1), f(float(same["payload"]), 1),
                f(100.0 * (float(same["payload"]) / base - 1.0), 1), f(float(good[0]["tb1"]), 0), f(shortest, 0)))
+    if alt["ok"]:
+        d.para("图 %d 上标出了两个代表点：选定方案（%s kg，入轨 %s s）与和基准弹道同时长的方案（%s kg，入轨 %s s）。后者是飞行时间口径的备选（第 1 节），"
+               "它的四份数据由一键流程一并导出，独立校验器 %d 项%s。" % (
+                   fig_no("pareto"), f(C["F"]["payload_fine"], 1), f(C["F"]["tl"]["tf"], 1), alt["payload"], alt["tf"], alt["checks"],
+                   "核验全部通过" if not alt["failed"] else "核验中有 %d 项未通过" % alt["failed"]))
     putfig(d, C, "pareto", "载荷随入轨时刻（可行候选）", width=report.HALF)
-    pick = [t for t in ("tb1_195.20", "tb1_195.00", "tb1_194.50", "tcoast_1100.00", "tcoast_900.00", "tcoast_700.00", "tcoast_500.00", "tcoast_352.13",
+    pick = [t for t in ("tb1_195.20", "tb1_195.00", "tb1_194.50", "tcoast_1100.00", "tcoast_900.00", "tcoast_700.00", "tcoast_500.00", alt["tag"],
                         "tcoast_250.00", "tcoast_160.00") if t in by]
+    note = {C["F"]["tag"]: "主方案"}
+    if alt["ok"]:
+        note[alt["tag"]] = "与基准同时长的备选"
     puttab(d, C, "pareto", "载荷—入轨时刻的代表点（数据：results/pareto_payload_vs_time.csv）",
-           ["候选", "一次点火 (s)", "滑行 (s)", "入轨时刻 (s)", "载荷 (kg)", "比基准"],
-           [[by[t]["tag"], by[t]["tb1"], by[t]["tcoast"], by[t]["tf"], by[t]["payload"], "%s%%" % pm(100.0 * (float(by[t]["payload"]) / base - 1.0), 1)]
-            for t in pick], [0.24, 0.15, 0.15, 0.17, 0.17, 0.12], "lrrrrr",
-           note="候选名是求解时的标签：tb1_ 开头的点固定一次点火时长，tcoast_ 开头的点固定滑行时长。")
+           ["候选", "一次点火 (s)", "滑行 (s)", "入轨时刻 (s)", "载荷 (kg)", "比基准", "备注"],
+           [[by[t]["tag"], by[t]["tb1"], by[t]["tcoast"], by[t]["tf"], by[t]["payload"], "%s%%" % pm(100.0 * (float(by[t]["payload"]) / base - 1.0), 1),
+             note.get(t, "")] for t in pick], [0.22, 0.12, 0.12, 0.14, 0.14, 0.11, 0.15], "lrrrrrl",
+           note="候选名是求解时的标签：tb1_ 开头的点固定一次点火时长，tcoast_ 开头的点固定滑行时长。备注里的备选方案满足全部约束，数据可由代码包重新生成。")
 
 
 # ====================================================================== 7 敏感性
@@ -516,7 +562,7 @@ def extensions(d, C):
            "轨道倾角偏了 %s°，相当于规则容差 %s° 的 %s%%；基准弹道飞行时间短，偏移小一些。在 J2 场中只重新配平就能闭合终端条件（配平残差 %s），代价是载荷减少 %s kg。"
            "入轨后 J2 使升交点赤经每天漂移 %s°、近地点幅角每天漂移 %s°（一阶长期项），轨道维持时要考虑。" % (
                tab_no("j2"), f(C["F"]["tl"]["tf"], 0), pm(df["dinc"], 4), f(lim.dinc, 1), f(100.0 * abs(df["dinc"]) / lim.dinc, 0),
-               sci(J["retrimmed"]["trim_res"], 1), pm(J["retrimmed"]["d_payload"], 1), f(dr["raan_deg_day"], 3), f(dr["argp_deg_day"], 3)))
+               sci(J["retrimmed"]["trim_res"], 1), f(abs(J["retrimmed"]["d_payload"]), 1), f(dr["raan_deg_day"], 3), f(dr["argp_deg_day"], 3)))
     puttab(d, C, "j2", "J2 精化：设计不变时计入 J2 的终端偏差（数据：results/analysis/j2.json）", ["量", "基准弹道", "选定方案", "规则容差"], [
         ["高度偏差 (m)", pm(db["dh"], 1), pm(df["dh"], 1), f(lim.dh, 0)],
         ["速度偏差 (m/s)", pm(db["dv"], 3), pm(df["dv"], 3), f(lim.dv, 1)],
@@ -593,6 +639,8 @@ def delivery(d, C):
 # ====================================================================== 10 AI 协作、局限与结论
 def closing(d, C):
     F = C["F"]
+    alt = alt_info(C)
+    tl = F["tl"]
     gain = 100.0 * (F["payload_fine"] / C["loss"]["payload"]["baseline"] - 1.0)
     d.h1("10  AI 协作说明、局限与结论")
     d.para("**AI 协作说明**　本工作的代码、分析与报告文字由 AI 编程助手（ZCode，模型 GLM-5.4）按用户给定的执行方案逐步生成。用户的介入是：给出执行方案与工作纪律，"
@@ -603,9 +651,22 @@ def closing(d, C):
            "(2) 长滑行弹道对推进性能偏差敏感，开环飞行时比冲偏差 0.1%% 就会让入轨高度偏离约 %s km，要靠制导闭合。"
            "(3) 节点数有两种读法，选定布局两种都满足，但布局是在 %d 个候选布局里比较出来的，不是节点数的全局最优。(4) 没有做三维风场的蒙特卡洛打靶。" % (
                f(F["range"]["restart"], 1), f(max(abs(r["dh"]) for r in C["rob"]["rows"] if r["case"].startswith("两级比冲")) / 1e3, 1), len(C["layouts"])))
-    d.para("**结论**　在赛题给定的模型与约束下，500 km、55° 圆轨道的入轨载荷可以做到 %s kg，比基准弹道高 %s%%。关键做法是：用偏航通道让推力跟住随航程旋转的参考方向，"
-           "把二级推进剂尽量放在一次点火里，让飞行器沿一条远地点 500 km 的转移弹道长距离滑行，最后用很短的二次点火圆化；"
-           "一级靠节流斜坡把燃尽端的轴向过载压到 4 g。载荷的尽头由式 (4-11) 参考方向的几何奇异点决定。" % (f(F["payload_fine"]), f(gain)))
+    e1 = next(e for e in F["events"] if e["name"] == "二级一次关机")
+    t_fair = next(e["t"] for e in F["events"] if e["name"] == "抛整流罩")
+    burn_s2 = F["vector"]["tb1"] + tl["tf"] - tl["restart"]
+    above = 100.0 * (burn_s2 - (t_fair - tl["ign"])) / burn_s2        # 二级推进剂在气动关闭高度以上燃烧的比例 (秒流量恒定)
+    d.para("**长滑行方案成立的前提**　(1) 赛题模型在 %s km 以上气动为零。选定方案二级一次关机点的高度是 %s km、速度 %s m/s、弹道倾角 %s°，二级推进剂有 %s%% 是在气动关闭高度以上燃烧的；"
+           "若计入稀薄区气动，阻力损失会增加，载荷会低于报告值。(2) 赛题不设热流约束，数据包写明“不设热流密度约束，亦不考核落区安全”。(3) 滑行 %s s 期间的推进剂管理"
+           "（低温推进剂的蒸发损耗、姿态与轨道控制的消耗）没有计入模型，二级可用推进剂按定值处理，有损耗时载荷要相应扣减。这三条是赛题模型与数据包的约定，"
+           "本报告的载荷数字只在这些约定下成立；换成实际型号要重新核对。" % (
+               f(H_CUT / 1e3, 0), f(e1["h"] / 1e3, 1), f(e1["v"], 0), f(e1["gamma"], 2), f(above, 0), f(F["vector"]["tcoast"], 1)))
+    same = ("按“与基准弹道同时长”的口径，Pareto 表上入轨 %s s 的方案是 %s kg（比基准高 %s%%），同样满足全部约束，四份数据可由代码包重新生成。" % (
+        alt["tf"], alt["payload"], alt["gain"])) if alt["ok"] else ""
+    d.para("**结论**　在赛题给定的模型与约束下，500 km、55° 圆轨道的入轨载荷可以做到 %s kg，比基准弹道高 %s%%，入轨时刻 %s s。飞行时间的依据是：赛题说明的约束清单里没有飞行时间一项，"
+           "一次点火时长与滑行时长是设计自由度（4.8 节），载荷与入轨时间的 Pareto 前沿又是拓展模块之一，所以主方案取载荷最大者。%s"
+           "关键做法是：用偏航通道让推力跟住随航程旋转的参考方向，把二级推进剂尽量放在一次点火里，让飞行器沿一条远地点 500 km 的转移弹道长距离滑行，"
+           "最后用很短的二次点火圆化；一级靠节流斜坡把燃尽端的轴向过载压到 4 g。载荷的尽头由式 (4-11) 参考方向的几何奇异点决定。" % (
+               f(F["payload_fine"]), f(gain), f(tl["tf"], 1), same))
 
 
 def build(res_dir, out_pdf, team, pack, design_dir=None, png_dir=None):
