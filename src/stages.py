@@ -6,6 +6,9 @@
 (二次点火处航程角不超过 SAFE_RANGE) 的载荷最大的可行点: 峰值点离奇异点不到 1 度, 模型一有扰动, 只动 4 个配平分量的
 牛顿迭代就会跨过奇异点而发散. 重新优化的口径则在安全起点上固定二级一次点火时长, 各情形 (含不做任何改动的名义情形)
 用同一流程、同一起点求解, 载荷差是相对名义情形的.
+
+蒙特卡洛类的分析 (风扰动打靶、分离体落点散布) 是分析不是求解, 各要几分钟, 不计入 "单次完整求解" 的时长: 两种模式都缺省读
+design/ 下的存档结果, 加 --mc 才现算 (与重新优化的灵敏度同一套办法).
 """
 import csv
 import json
@@ -15,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analysis, design, evaluate, export, geometry, optimize, params, pipeline, simulate
+from . import analysis, design, evaluate, export, geometry, impact, optimize, params, pipeline, simulate, wind
 from .simulate import EV_IGN, EV_MECO, EV_RESTART, EV_SECO1, EV_TF, Program, Simulator
 
 SAFE_RANGE = 87.5                       # 安全起点: 二次点火处航程角上限 (度)
@@ -342,6 +345,74 @@ def analysis_stage(pack, final_path, safe_path, layout_dir, res_dir, log, resolv
                 layouts=rows)
 
 
+# ---------------------------------------------------------------- 阶段 D (下): 蒙特卡洛类的拓展模块
+def _strip(obj, drop):
+    """去掉计时类字段后的 JSON 文本 (逐位比较用)."""
+    return json.dumps({k: v for k, v in obj.items() if k not in drop}, sort_keys=True, default=_default)
+
+
+def _mc_stage(name, cn, final_path, res_dir, log, source, archive, compute, brief):
+    """蒙特卡洛类拓展模块的公共流程 (风扰动打靶与落点散布共用): 现算, 或读存档 -> results/analysis/<name>.json.
+
+    source: "compute" 现算 (结果由 compute() 给出); 给文件路径时从存档读入, 并核对它对应当前的定稿设计.
+    archive: 现算之后把结果另行存档的路径 (缺省不存); 存档已存在时先把两次结果逐位比较, 结论记在 identical_to_archive 里.
+    brief: 结果字典 -> 一行文字 (写日志用).
+    """
+    A = Path(res_dir) / "analysis"
+    A.mkdir(parents=True, exist_ok=True)
+    x, _ = evaluate.load_design(final_path)
+    if source == "compute":
+        t0 = time.perf_counter()
+        res = compute()
+        res["seconds"], res["origin"] = time.perf_counter() - t0, "现算"
+        if archive and Path(archive).exists():
+            res["identical_to_archive"] = _strip(load(archive), ()) == _strip(res, ("seconds", "identical_to_archive"))
+        log.add(cn, res["seconds"], **({"identical_to_archive": res["identical_to_archive"]} if "identical_to_archive" in res else {}))
+        if archive:                                       # 存档里不放耗时与比较结论, 同一设计的两次现算写出的存档逐字节相同
+            dump({k: v for k, v in res.items() if k not in ("seconds", "identical_to_archive")}, archive)
+    else:
+        old = load(source)
+        if abs(old["design"]["payload_fine"] - float(x[0])) > 1e-9:
+            raise RuntimeError("存档的%s结果 (%s) 与当前的定稿设计不一致" % (cn, source))
+        res = dict(old, seconds=0.0, origin="读存档")      # origin 记录结果从哪来 (不占用结果自己的键)
+        log.add(cn + " (读存档)", 0.0, source=str(source))
+    dump(res, A / ("%s.json" % name))
+    tail = "; 与存档逐位%s" % ("一致" if res["identical_to_archive"] else "不一致") if "identical_to_archive" in res else ""
+    print("  [%s] %s%s" % (name, brief(res), tail), flush=True)
+    return res
+
+
+def wind_stage(pack, final_path, res_dir, log, source="compute", archive=None):
+    """拓展模块 2 (风扰动鲁棒性): 蒙特卡洛打靶, 或读存档 -> results/analysis/wind_mc.json. 现算本机约 4 分半钟."""
+    def compute():
+        x, fin = evaluate.load_design(final_path)
+        _, lim = params.DataPack(pack).load()
+        rule = dict(rule_limits(pack), dh=float(lim.dh), dv=float(lim.dv), dgamma=float(lim.dgamma), dinc=float(lim.dinc))
+        return wind.monte_carlo(evaluate.get_simulator(pack, fin["layout"]), x, rule)
+
+    def brief(res):
+        return "%d 个样本 (两组), %.0fs; 入轨高度偏差 95%% 分位 全额风 %.2f km / 只含随机部分 %.2f km; 未完成的弹道 %d 条" % (
+            res["model"]["n"], res["seconds"], res["cases"]["full"]["dispersion"]["dh"]["p95"] / 1e3,
+            res["cases"]["random"]["dispersion"]["dh"]["p95"] / 1e3, len(res["failed"]))
+    return _mc_stage("wind_mc", "风扰动蒙特卡洛", final_path, res_dir, log, source, archive, compute, brief)
+
+
+def impact_stage(pack, final_path, res_dir, log, source="compute", archive=None):
+    """拓展模块 4 (分离体落点): 四种气动口径的标称落点与散布, 或读存档 -> results/analysis/impact.json. 现算本机约半分钟."""
+    def compute():
+        x, fin = evaluate.load_design(final_path)
+        return impact.monte_carlo(evaluate.get_simulator(pack, fin["layout"]), x, land=impact.land_test(impact.load_land()))
+
+    def brief(res):
+        rng = [res["nominal"][m]["ground_km"] for m in impact.MODES]
+        hit = res["nominal"]["tumbling"]["land"]
+        return "四种口径离发射点 %.1f~%.1f km, 分离后 %.0f~%.0f s 落地; 散布 (纵向标准差) %.2f km; 标称落点%s" % (
+            min(rng), max(rng), min(res["nominal"][m]["dt_after_sep"] for m in impact.MODES),
+            max(res["nominal"][m]["dt_after_sep"] for m in impact.MODES), res["dispersion"]["tumbling"]["sigma_km"][0],
+            "在陆地上" if hit else ("在海里" if hit is False else "没有海岸线数据, 未判海陆"))
+    return _mc_stage("impact", "分离体落点散布", final_path, res_dir, log, source, archive, compute, brief)
+
+
 def layout_table(pack, layout_dir):
     """各节点布局的存档最优解 (同一 tb1) 重新积分: 载荷、可行性、程序表行数与两通道折点数."""
     import verify
@@ -401,6 +472,11 @@ def figures_stage(pack, final_path, cand_dir, res_dir, log):
     lim = params.DataPack(pack).load()[1]
     made["j2"] = figs.fig_j2_recovery(j2, rec, out / "fig_j2_recovery.png",
                                       dict(dh=float(lim.dh), dv=float(lim.dv), dgamma=float(lim.dgamma), dinc=float(lim.dinc)))
+    mc = load(A / "wind_mc.json")                     # 拓展模块 2: 风扰动打靶 (结果现算或读存档, 图都从结果文件画)
+    made["wind_profile"] = figs.fig_wind_profile(mc, out / "fig_wind_profile.png")
+    made["wind_dispersion"] = figs.fig_wind_dispersion(mc, out / "fig_wind_dispersion.png")
+    made["wind_violation"] = figs.fig_wind_violation(mc, out / "fig_wind_violation.png")
+    made["impact"] = figs.fig_impact(load(A / "impact.json"), impact.load_land(), out / "fig_impact.png")   # 拓展模块 4: 一子级落点
     ev = evaluate.Evaluator(pack, layout=fin["layout"], workers=1)
     try:                                          # 每个可行候选一页九宫格概览图 (图表包里与报告用图一起交)
         made.update(pipeline.candidate_figures(ev, load_all(cand_dir), R_dir / "figs" / "candidates"))

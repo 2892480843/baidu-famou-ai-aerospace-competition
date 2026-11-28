@@ -316,6 +316,87 @@ def test_simulator(sim, dp):
           and all(b >= a for a, b in zip(ts, ts[1:])), " ".join(names))
 
 
+def test_wind(sim, dp, pkg):
+    """风扰动 (拓展模块 2): 风场函数的有限性与方向; 无风回归 (带零风回调与不带回调逐位相同, 定稿设计的细步长积分与存档一致); 小样本打靶可复现."""
+    import json
+    from src import design as D, evaluate, stages, wind
+    R = sim.R
+    ok, top = True, True
+    for k in range(8):
+        p = wind.WindProfile.sample(np.random.default_rng([42, k]), R.re)
+        for h in (0.0, 11e3, 20e3, 32e3, 47e3, 71e3, 86e3, 100e3):
+            u, v, w = p.at(h)
+            xyz = p(0.0, R.re + h, 0.0, 0.0)
+            ok = ok and all(math.isfinite(z) for z in (u, v, w) + xyz)
+            top = top and (u == v == w == 0.0 if h >= wind.H_CUT else True)
+        ok = ok and all(math.isfinite(float(z)) for z in p.u) and all(math.isfinite(float(z)) for z in p.v) and all(math.isfinite(float(z)) for z in p.w)
+    check("风场: 8 条抽样剖面在 0/11/20/32/47/71/86/100 km 处的分量与回调全部有限", ok)
+    check("风场: 86 km 及以上风速为 0", top and wind.WindProfile.mean(R.re).at(wind.H_CUT) == (0.0, 0.0, 0.0))
+    m = wind.WindProfile.mean(R.re)
+    u, v, w = m.at(11e3)
+    tab = {r[0]: r[1] for r in wind.MEAN_PROFILE}
+    check("风场: 平均风剖面在 11 km 处等于申报的 %g m/s, 垂直分量为 0" % tab[11.0], abs(math.hypot(u, v) - tab[11.0]) < 1e-9 and w == 0.0,
+          "%.4f m/s" % math.hypot(u, v))
+    grid = wind.WindProfile.grid()
+    east = wind.WindProfile(R.re, grid, np.ones_like(grid), np.zeros_like(grid), np.zeros_like(grid))
+    r0 = geo.initial_state(R.lat0, R.lon0, R.re, R.omega)[0]
+    wv = np.array(east(0.0, r0[0], r0[1], r0[2]))
+    ehat0 = geo.launch_frame(R.lat0, R.lon0)[2]
+    check("风场: 回调把东风分量放在当地正东方向 (在发射点即正东)", abs(float(np.dot(wv, ehat0)) - 1.0) < 1e-12 and abs(float(np.linalg.norm(wv)) - 1.0) < 1e-12,
+          "点积 %.12f" % float(np.dot(wv, ehat0)))
+    # 无风回归之一: 带零风回调与不带回调逐位相同 (闭环基准弹道, 含抛罩定位)
+    nodes = tuple(("ABS", float(r["T[s]"]), float(r["PHI[deg]"])) for r in csv.DictReader(open(dp.baseline_program, encoding="utf-8")))
+    prog = simulate.Program(phi=nodes, tb1=166.19, tcoast=352.13)
+    a = sim.fly(prog, 8214.70, 42.94, dt=0.5, record=0.5, s1_glimit=4.0)
+    b = sim.fly(prog, 8214.70, 42.94, dt=0.5, record=0.5, s1_glimit=4.0, wind=lambda t, x, y, z: (0.0, 0.0, 0.0))
+    check("积分: 带零风回调与不带风回调的结果逐位相同 (轨迹、辅助量、峰值)", np.array_equal(a.y, b.y) and np.array_equal(a.aux, b.aux) and a.met == b.met)
+    # 无风回归之二: 定稿设计按导出口径 (细步长) 积分, 载荷与存档一致
+    root = Path(__file__).resolve().parents[1]
+    x, fin = evaluate.load_design(root / "design" / "final.json")
+    r = sim.fly(D.to_program(x), float(x[0]), float(x[1]), dt=0.1, dt_coast=0.1, record=0.5)
+    check("回归: 定稿设计细步长积分的载荷与存档一致 (相对 1e-9)", r.ok and abs(r.payload() - fin["payload_fine"]) <= 1e-9 * fin["payload_fine"],
+          "%.9f kg 对 %.9f kg" % (r.payload(), fin["payload_fine"]))
+    rule = dict(stages.rule_limits(pkg), dh=10e3, dv=50.0, dgamma=0.5, dinc=0.5)
+    one = json.dumps(wind.monte_carlo(sim, x, rule, n=4), sort_keys=True)
+    two = json.dumps(wind.monte_carlo(sim, x, rule, n=4), sort_keys=True)
+    check("打靶: 4 个样本的打靶两次结果逐位一致", one == two)
+    D.use_layout("P10Y0")
+
+
+def test_impact(sim, dp, pkg):
+    """分离体落点 (拓展模块 4): 数值积分对开普勒解析解、步长收敛、阻力只会让落点更近、海陆判定、散布打靶可复现."""
+    import json
+    from src import design as D, evaluate, impact
+    R = sim.R
+    nodes = tuple(("ABS", float(r["T[s]"]), float(r["PHI[deg]"])) for r in csv.DictReader(open(dp.baseline_program, encoding="utf-8")))
+    prog = simulate.Program(phi=nodes, tb1=166.19, tcoast=352.13)
+    ev = next(e for e in sim.fly(prog, 8214.70, 42.94, dt=0.5, s1_glimit=4.0).events if e["name"] == "级间分离")
+    state, mass = np.array(ev["y"][:6], float), float(R.s1_jettison)
+    num = impact.describe(impact.Body(R, sim.atm, sim.aero, "vacuum", mass).fly(state), ev["t"], R)
+    kep = impact.describe(impact.kepler_impact(state, R), ev["t"], R)
+    check("落点: 无气动口径的数值积分与开普勒解析解一致 (< 10 m, < 0.01 s)", impact.separation(num, kep, R.re) < 10.0 and abs(num["t"] - kep["t"]) < 0.01,
+          "%.1f m, %.5f s" % (impact.separation(num, kep, R.re), num["t"] - kep["t"]))
+    rng, shift = {}, {}
+    for mode in impact.MODES:
+        body = impact.Body(R, sim.atm, sim.aero, mode, mass)
+        info = impact.describe(body.fly(state), ev["t"], R)
+        half = impact.describe(body.fly(state, (impact.DT_SPACE / 2, impact.DT_AIR / 2, impact.DT_LOW / 2)), ev["t"], R)
+        rng[mode], shift[mode] = info["ground_km"], impact.separation(info, half, R.re)
+    check("落点: 阻力只会让落点更近 (无气动 >= 零攻角 >= 攻角 12 度 >= 翻滚等效, 且带气动 < 无气动)",
+          rng["vacuum"] >= rng["alpha0"] >= rng["alpha12"] >= rng["tumbling"] and rng["tumbling"] < rng["vacuum"],
+          " / ".join("%.1f" % rng[m] for m in impact.MODES) + " km")
+    check("落点: 步长减半后落点移动 < 100 m", max(shift.values()) < 100.0, "最大 %.1f m (%s)" % (max(shift.values()), max(shift, key=shift.get)))
+    test = impact.land_test(impact.load_land())
+    ok = test is not None and test(126.98, 37.57) is True and test(123.0, 35.0) is False and test(140.0, 40.0) is None
+    check("海陆: 首尔为陆地、黄海中部为海、海岸线数据范围之外不判定", ok, "" if ok else "海岸线数据缺失或判定有误")
+    root = Path(__file__).resolve().parents[1]
+    x, _ = evaluate.load_design(root / "design" / "final.json")
+    one = json.dumps(impact.monte_carlo(sim, x, n=3, land=test), sort_keys=True)
+    two = json.dumps(impact.monte_carlo(sim, x, n=3, land=test), sort_keys=True)
+    check("落点: 3 个样本的散布打靶两次结果逐位一致", one == two)
+    D.use_layout("P10Y0")
+
+
 def main(pkg):
     dp = params.DataPack(Path(pkg))
     R, lim = dp.load()
@@ -331,6 +412,8 @@ def main(pkg):
     test_reproducibility()
     test_simulator(sim, dp)
     test_counts(sim, dp)
+    test_wind(sim, dp, pkg)
+    test_impact(sim, dp, pkg)
     if "--slow" in sys.argv:
         test_optimize(sim, dp)
     print("约束限值 (来自 constraints.txt): 终端 dh=%.0f m dV=%.0f m/s dgam=%.1f° dinc=%.1f°; 过程 q=%.0f Pa alpha=%.0f/%.0f° "

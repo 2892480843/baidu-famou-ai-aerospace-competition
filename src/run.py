@@ -2,14 +2,16 @@
 
 模式
   replay (默认): 读 design/ 下的存档设计 (定稿方案、延续路径上的候选、各节点布局的最优解, 以及差分进化、可复现性、
-                 重新优化灵敏度的存档结果), 重新生成四份 CSV、全部图表与报告. 损失分解、一阶灵敏度、J2、回收预留、
-                 数值鲁棒性、奇异点另一侧的解都现算; 重新优化的灵敏度 (约 20 个求解) 读存档, 加 --resolve-sensitivity 才现算.
+                 重新优化灵敏度、风扰动打靶、分离体落点散布的存档结果), 重新生成四份 CSV、全部图表与报告. 损失分解、
+                 一阶灵敏度、J2、回收预留、数值鲁棒性、奇异点另一侧的解都现算; 重新优化的灵敏度读存档 (加 --resolve-sensitivity
+                 才现算); 蒙特卡洛类的两项 (风扰动打靶、落点散布) 读存档 (加 --mc 才现算).
   full:          不读存档的设计, 从数据包出发完整优化, 后续步骤与 replay 相同, 灵敏度现算, 并把候选设计与存档逐位比较.
   verify:        只跑单元测试、基准回放和独立校验器.
 
 每一步的耗时写进 <结果目录>/run_log.json. 数据包本身不随代码分发, 由 --data 给出目录.
 """
 import argparse
+import math
 import os
 import platform
 import shutil
@@ -223,15 +225,36 @@ def clear_stale(sub, team):
 
 
 def check_readme(F):
-    """README 开头手写的结果数字逐个与 final.json 核对, 不一致就直接报错 (免得改了方案忘了改 README)."""
+    """README 开头手写的结果数字逐个与 final.json 核对, 不一致就直接报错 (免得改了方案忘了改 README).
+    "已知局限"一节里手写的两项拓展模块数字 (风扰动打靶、一子级落点) 也与存档核对."""
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     tl, v = F["tl"], F["vector"]
     base = 8214.7                                  # 数据包 README 给的基准载荷; loss.json 里另有回放值
     want = ["%.1f kg" % F["payload_fine"], "%.1f%%" % (100.0 * (F["payload_fine"] / base - 1.0)), "%.1f s" % v["tb1"],
             "%.1f s" % v["tcoast"], "%.1f s" % (tl["tf"] - tl["restart"]), "%.1f s" % tl["tf"], "%.1f°" % F["range"]["restart"]]
+    want += _readme_extension_numbers()
     missing = [w for w in want if w not in text]
     if missing:
         raise RuntimeError("README 里的结果数字与定稿方案不一致, 缺: %s" % "、".join(missing))
+
+
+def _readme_extension_numbers():
+    """README "已知局限"里两个拓展模块的数字, 按同一写法从存档里取出来 (四舍五入到整数); 存档不存在的那一项不核对."""
+    def r0(x):
+        return "%.0f" % math.floor(x + 0.5)
+
+    out = []
+    wp, ip = ROOT / "design" / "wind_mc.json", ROOT / "design" / "impact.json"
+    if wp.exists():
+        c = stages.load(wp)["cases"]
+        out += ["分别是 %s%% 和 %s%%" % tuple(r0(100.0 * c["random"]["constraints"][k]["p_violation"]) for k in ("qmax", "alp_tr")),
+                "全额风下是 %s%% 和 %s%%" % tuple(r0(100.0 * c["full"]["constraints"][k]["p_violation"]) for k in ("qmax", "alp_tr")),
+                "标准差约 %s km" % r0(c["random"]["dispersion"]["dh"]["std"] / 1e3)]
+    if ip.exists():
+        I = stages.load(ip)
+        g = [I["nominal"][m]["ground_km"] for m in I["params"]["modes"]]
+        out += ["东北约 %s~%s km" % (r0(min(g)), r0(max(g))), "相差不到 %s km" % r0(10.0 * math.ceil((max(g) - min(g)) / 10.0))]
+    return out
 
 
 ID_NOTE_PLACEHOLDER = ("所有文件名里的 `XXXX` 是占位符，提交前换成真实队号。做法：`python run_all.py --data <数据包目录> --id <真实队号>`，"
@@ -268,6 +291,9 @@ def main(argv=None):
                     help="现算重新优化的灵敏度 (两种模式都可以; 缺省读存档结果, 省约 7 分半钟, 让 full 模式也在 30 分钟以内)")
     ap.add_argument("--update-archive", action="store_true",
                     help="full 模式下把本次优化结果写回 design/ 存档 (配合 --resolve-sensitivity 时, 灵敏度结果也写回)")
+    ap.add_argument("--mc", action="store_true",
+                    help="现算蒙特卡洛类的拓展分析: 风扰动打靶 (本机约 5 分钟) 与分离体落点散布. 两种模式缺省都读存档结果; "
+                         "打靶是分析不是求解, 不计入求解时长")
     ap.add_argument("--no-tests", action="store_true", help="跳过单元测试")
     ap.add_argument("--png", action="store_true", help="报告每一页另存一张 PNG (检查排版用)")
     args = ap.parse_args(argv)
@@ -301,6 +327,11 @@ def main(argv=None):
     which = "compute" if args.resolve_sensitivity else str(ROOT / "design" / "sensitivity_resolved.json")
     stages.analysis_stage(data, final_path, cand_dir / ("%s.json" % tag_safe), ROOT / "design" / "layouts", res, log, 25, which,
                           ROOT / "design" / "sensitivity_resolved.json" if (args.update_archive and args.resolve_sensitivity) else None)
+    # 蒙特卡洛类的拓展模块 (风扰动打靶、落点散布) 是分析不是求解: 缺省读存档, 加 --mc 才现算
+    stages.wind_stage(data, final_path, res, log, "compute" if args.mc else str(ROOT / "design" / "wind_mc.json"),
+                      ROOT / "design" / "wind_mc.json" if (args.update_archive and args.mc) else None)
+    stages.impact_stage(data, final_path, res, log, "compute" if args.mc else str(ROOT / "design" / "impact.json"),
+                        ROOT / "design" / "impact.json" if (args.update_archive and args.mc) else None)
     glyphs_rec = glyphs.Recorder().start()             # 字体覆盖自检: 记下出图与报告实际画出来的文字
     stages.figures_stage(data, final_path, cand_dir, res, log)
     t0 = time.perf_counter()
@@ -324,7 +355,9 @@ def main(argv=None):
         print("提示: 提交目录里上一轮生成的 %d 套旧队号文件已清掉 (现在是 %d 项, 队号 %s)" % (stale, len(DELIVERY_FILES), args.id), flush=True)
     print("完成 (%s 模式): 载荷 %.3f kg, 报告 %d 页, 共 %.1f 分钟; 交付物在 %s" % (
         args.mode, stages.load(res / "analysis" / "final.json")["payload_fine"], pages, total, ROOT / args.submit), flush=True)
-    return 0
+    if not ok:                                            # 单元测试或基准回放没过: 流程照走完, 但以非零状态退出
+        print("注意: 单元测试或基准弹道回放没有全部通过 (见 run_log.json), 本次运行按失败计", flush=True)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

@@ -135,12 +135,15 @@ class Simulator:
         self.atm = Atmosphere(rocket.r_air, rocket.gamma_air, rocket.g0, rocket.p0)
         self.j2 = rocket.j2 if j2 else 0.0
 
-    def fly(self, prog, mpl, az, dt=0.5, dt_coast=5.0, h_coast=120e3, record=None, s1_glimit=None):
+    def fly(self, prog, mpl, az, dt=0.5, dt_coast=5.0, h_coast=120e3, record=None, s1_glimit=None, wind=None):
         """积分一条弹道.
 
         prog: Program; mpl: 载荷 kg; az: 发射方位角 deg; dt: 积分步长上限 s;
         dt_coast: 高空滑行段步长; record: 输出采样间隔 s, None 表示不采样 (优化用);
-        s1_glimit: 一级限过载闭环节流的限值 (g), 仅用于回放基准弹道, 此时各通道节点须用 ABS 锚点.
+        s1_glimit: 一级限过载闭环节流的限值 (g), 仅用于回放基准弹道, 此时各通道节点须用 ABS 锚点;
+        wind: 风回调 wind(t, x, y, z) -> (Wx, Wy, Wz), 大气相对地球固连系的流速 (惯性系分量, m/s), 仅拓展模块使用.
+              给出时, 有大气的高度上相对气流再减去风速 (v_rel = v - omega_E x r - W); 86 km 以上气动关闭, 风不起作用.
+              wind=None 时走原来的计算路径, 结果逐位不变.
         """
         R, aero_f, atm_at = self.R, self.aero, self.atm.at
         mu, re, g0, sref, om, p0 = R.mu, R.re, R.g0, R.sref, R.omega, R.p0
@@ -207,6 +210,9 @@ class Simulator:
             else:
                 eta = P = md = 0.0
             wx, wy, wz = vx + om * yy, vy - om * x, vz            # v_rel = v - omega_E x r
+            if wind is not None and rho > 0.0:                    # 风 (拓展模块): 只在有大气的高度改变相对气流
+                wv = wind(t, x, yy, z)
+                wx, wy, wz = wx - wv[0], wy - wv[1], wz - wv[2]
             vr = sqrt(wx * wx + wy * wy + wz * wz)
             alp = q = ma = drag = ax_ = ay_ = az_ = c = 0.0
             vhx = vhy = vhz = 0.0
@@ -340,6 +346,9 @@ class Simulator:
                         f = (hb - alt0) / (alt - alt0)
                         rr = [yp[k] + f * (y[k] - yp[k]) for k in range(6)]
                         wx, wy, wz = rr[3] + om * rr[1], rr[4] - om * rr[0], rr[5]
+                        if wind is not None:
+                            wv = wind(t0 + f * (t - t0), rr[0], rr[1], rr[2])
+                            wx, wy, wz = wx - wv[0], wy - wv[1], wz - wv[2]
                         qc = 0.5 * atm_at(hb)[0] * (wx * wx + wy * wy + wz * wz)
                         if qc > s["q"]:
                             s["q"], s["t_q"] = qc, t0 + f * (t - t0)

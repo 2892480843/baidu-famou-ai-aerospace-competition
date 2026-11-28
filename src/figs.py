@@ -4,11 +4,13 @@
 飞行特征点用序号标注, 序号与飞行特征点表 (表 3-5) 的 No 一致.
 """
 import csv
+import math
 from pathlib import Path
 
 import numpy as np
 
 from . import analysis, columns, design, geometry, plots
+from .impact import MODE_CN
 from .simulate import EV_LIFTOFF, EV_MECO, EV_RESTART, EV_SECO1, EV_TF
 
 FULL, HALF = 6.3, 3.1            # 图宽 (英寸)
@@ -553,9 +555,231 @@ def fig_j2_recovery(j2, rec, path, tol):
     for x_, y_ in zip(dv[1:], pay[1:]):
         last = x_ == max(dv)                                               # 末点的标注放到左上, 免得伸出坐标框
         a.annotate("%.1f kg" % y_, (x_, y_), fontsize=6.8, textcoords="offset points", xytext=(-4 if last else 4, 4), ha="right" if last else "left")
-    a.set_xlabel("一级回收预留 Δv (m/s)")
-    a.set_ylabel("有效载荷 (kg)")
-    a.set_title("(b) 一级留出回收推进剂后的载荷")
+        a.set_xlabel("一级回收预留 Δv (m/s)")
+        a.set_ylabel("有效载荷 (kg)")
+        a.set_title("(b) 一级留出回收推进剂后的载荷")
+        a.grid(alpha=0.3)
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+# ---------------------------------------------------------------- 风扰动 (拓展模块 2)
+WIND_TICK = ["动压", "跨声速\n攻角", "攻角\n大气段", "攻角\n真空段", "一级\n轴向\n过载", "二级\n轴向\n过载", "法向\n过载", "攻角\n变化率"]
+WIND_KEYS = ("qmax", "alp_tr", "alp_atm", "alp_vac", "nx1", "nx2", "nymax", "alp_rate")
+CASE_CN = dict(full="全额风", random="只含随机部分")
+CASE_COL = dict(full="0.45", random="C0")
+
+
+def fig_wind_profile(mc, path, h_max=50.0):
+    """图: 风场示例. (a) 水平风速随高度: 平均风廓线、样本均值 ± 1σ 与几个样本; (b) 名义弹道沿程所见的顺航向与侧向风."""
+    plt = plots.setup()
+    _style(plt)
+    W = mc["wind"]
+    fig, axs = plt.subplots(1, 2, figsize=(FULL, 2.8))
+    a = axs[0]
+    hk = np.array(W["profile_grid_km"])
+    keep = hk <= h_max
+    mean, std = np.array(W["speed_mean"]), np.array(W["speed_std"])
+    for ex in W["examples"]:
+        a.plot(np.hypot(np.array(ex[0]), np.array(ex[1]))[keep], hk[keep], lw=0.6, color="0.72")
+    a.fill_betweenx(hk[keep], (mean - std)[keep], (mean + std)[keep], color="C0", alpha=0.18)
+    a.plot(mean[keep], hk[keep], lw=1.4, color="C0", label="样本风速的均值 ± 1σ")
+    tab = np.array(mc["model"]["mean_profile"])
+    keep_t = tab[:, 0] <= h_max
+    a.plot(tab[keep_t, 1], tab[keep_t, 0], lw=0.9, ls=":", color="k", label="申报的平均风廓线")
+    a.plot([], [], lw=0.6, color="0.72", label="%d 个样本" % len(W["examples"]))
+    a.set_xlabel("水平风速 (m/s)")
+    a.set_ylabel("高度 h (km)")
+    a.set_title("(a) 水平风随高度 (86 km 以上为 0)")
+    legend(a, loc="lower right", fontsize=6.3)
+    a.grid(alpha=0.3)
+    a = axs[1]
+    t = np.array(W["track_t"])
+    for key, col in (("along", "C0"), ("cross", "C1")):
+        m, s = np.array(W[key + "_mean"]), np.array(W[key + "_std"])
+        a.fill_between(t, m - s, m + s, color=col, alpha=0.2)
+        a.plot(t, W[key + "_mean_only"], color=col, ls="--", lw=0.9)
+    a.fill_between([], [], [], color="C0", alpha=0.2, label="顺航向 (顺风为正): 均值 ± 1σ")
+    a.fill_between([], [], [], color="C1", alpha=0.2, label="侧向 (航向左侧为正): 均值 ± 1σ")
+    a.plot([], [], color="0.3", ls="--", lw=0.9, label="只有平均风")
+    a.axhline(0.0, color="k", lw=0.5)
+    for kk in W["key_times"].values():
+        a.axvline(kk["t"], color="0.5", lw=0.6, ls=":")
+    a.set_ylim(min(np.array(W["cross_mean"]) - np.array(W["cross_std"])) - 3.0, max(np.array(W["along_mean"]) + np.array(W["along_std"])) + 12.0)
+    a.set_xlabel("时间 t (s)")
+    a.set_ylabel("风速分量 (m/s)")
+    a.set_title("(b) 名义弹道沿程所见的风 (点线: 特征时刻)")
+    legend(a, loc="upper right", fontsize=6.3)
     a.grid(alpha=0.3)
     fig.tight_layout()
+    return _save(fig, path)
+
+
+def fig_wind_dispersion(mc, path):
+    """图: 终端散布. (a) 高度-速度平面; (b) 弹道倾角-轨道倾角平面; (c) 入轨高度偏差的分布."""
+    plt = plots.setup()
+    _style(plt)
+    F, Rd, mo, tol = mc["cases"]["full"], mc["cases"]["random"], mc["mean_only"], mc["tolerance"]
+
+    def col(case, i):
+        return np.array([s[i] for s in case["samples"]])
+
+    fig, axs = plt.subplots(1, 3, figsize=(FULL, 2.5))
+    a = axs[0]
+    a.plot(col(Rd, 0) / 1e3, col(Rd, 1), ".", ms=2.2, color=CASE_COL["random"], alpha=0.55, label=CASE_CN["random"])
+    a.plot(col(F, 0) / 1e3, col(F, 1), ".", ms=2.2, color=CASE_COL["full"], alpha=0.55, label=CASE_CN["full"])
+    a.plot(mo["dev"]["dh"] / 1e3, mo["dev"]["dv"], "*", ms=9, color="C3", label="只有平均风")
+    for x in (-tol["dh"], tol["dh"]):
+        a.axvline(x / 1e3, color="C3", lw=0.7, ls="--")
+    a.set_xlabel("入轨高度偏差 Δh (km)")
+    a.set_ylabel("入轨速度偏差 ΔV (m/s)")
+    a.set_title("(a) 高度 - 速度")
+    legend(a, loc="upper left", fontsize=6.3)
+    a.grid(alpha=0.3)
+    a = axs[1]
+    a.plot(col(Rd, 3), col(Rd, 2), ".", ms=2.2, color=CASE_COL["random"], alpha=0.55)
+    a.plot(col(F, 3), col(F, 2), ".", ms=2.2, color=CASE_COL["full"], alpha=0.55)
+    a.plot(mo["dev"]["dinc"], mo["dev"]["dgamma"], "*", ms=9, color="C3")
+    a.add_patch(plt.Rectangle((-tol["dinc"], -tol["dgamma"]), 2 * tol["dinc"], 2 * tol["dgamma"], fill=False, ec="C3", lw=0.7, ls="--"))
+    a.set_xlim(-tol["dinc"] * 1.12, tol["dinc"] * 1.12)
+    a.set_ylim(-tol["dgamma"] * 1.12, tol["dgamma"] * 1.12)
+    a.set_xlabel("轨道倾角偏差 Δi (°)")
+    a.set_ylabel("弹道倾角偏差 Δγ (°)")
+    a.set_title("(b) 弹道倾角 - 轨道倾角")
+    a.grid(alpha=0.3)
+    a = axs[2]
+    lo, hi = min(col(Rd, 0).min(), -tol["dh"]), max(col(F, 0).max(), col(Rd, 0).max(), tol["dh"])
+    bins = np.linspace(lo, hi, 41)
+    a.hist(col(F, 0) / 1e3, bins=bins / 1e3, color=CASE_COL["full"], alpha=0.9, label=CASE_CN["full"])
+    a.hist(col(Rd, 0) / 1e3, bins=bins / 1e3, color=CASE_COL["random"], alpha=0.55, label=CASE_CN["random"])
+    for x in (-tol["dh"], tol["dh"]):
+        a.axvline(x / 1e3, color="C3", lw=0.7, ls="--")
+    a.set_xlabel("入轨高度偏差 Δh (km)")
+    a.set_ylabel("样本数")
+    a.set_title("(c) 高度偏差的分布")
+    legend(a, loc="upper left", fontsize=6.3)
+    a.grid(alpha=0.3, axis="y")
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def fig_wind_violation(mc, path):
+    """图: 约束越界. (a) 各约束的越界概率; (b) 各约束的峰值相对限值的偏差 (越界为正): 1% 与 99% 分位、最大值、名义值."""
+    plt = plots.setup()
+    _style(plt)
+    p0, x = mc["nominal"]["peaks"], np.arange(len(WIND_KEYS))
+    fig, axs = plt.subplots(1, 2, figsize=(FULL, 2.8), gridspec_kw=dict(width_ratios=(1.2, 1.1)))
+    a = axs[0]
+    wd = 0.38
+    for i, case in enumerate(("full", "random")):
+        p = np.array([100.0 * mc["cases"][case]["constraints"][k]["p_violation"] for k in WIND_KEYS])
+        bars = a.bar(x + (i - 0.5) * 0.8, p, wd, color=CASE_COL[case], label=CASE_CN[case])
+        for b, v in zip(bars, p):
+            if v >= 0.5:
+                a.text(b.get_x() + 0.5 * b.get_width(), v + 1.5, "%.0f" % v if v >= 9.95 else "%.1f" % v, ha="center", va="bottom", fontsize=6.0)
+            elif v > 0.0:
+                a.text(b.get_x() + 0.5 * b.get_width(), v + 1.5, "<0.5", ha="center", va="bottom", fontsize=6.0)
+    a.set_xticks(x)
+    a.set_xticklabels(WIND_TICK, fontsize=6.6)
+    a.set_ylim(0.0, 108.0)
+    a.set_ylabel("越界概率 (%)")
+    a.set_title("(a) 各约束的越界概率 (%d 个样本)" % mc["model"]["n"])
+    legend(a, loc="upper right", fontsize=6.5)
+    a.grid(alpha=0.3, axis="y")
+    a = axs[1]
+    y = np.arange(len(WIND_KEYS))[::-1]
+    for case in ("full", "random"):
+        c = mc["cases"][case]["constraints"]
+        lo = np.array([100.0 * (c[k]["p01"] / c[k]["limit"] - 1.0) for k in WIND_KEYS])
+        hi = np.array([100.0 * (c[k]["max"] / c[k]["limit"] - 1.0) for k in WIND_KEYS])
+        p99 = np.array([100.0 * (c[k]["p99"] / c[k]["limit"] - 1.0) for k in WIND_KEYS])
+        off = 0.17 if case == "full" else -0.17
+        a.hlines(y + off, lo, hi, color=CASE_COL[case], lw=1.6, label=CASE_CN[case] + ": 1% 分位 ~ 最大")
+        a.plot(lo, y + off, "o", ms=3.4, mfc="white", color=CASE_COL[case])
+        a.plot(p99, y + off, "o", ms=3.6, color=CASE_COL[case], label=CASE_CN[case] + ": 99% 分位")
+    nom = np.array([100.0 * (p0[k] / mc["tolerance"][k] - 1.0) for k in WIND_KEYS])
+    a.plot(nom, y, "D", ms=4.2, color="k", label="无风的名义弹道")
+    a.axvline(0.0, color="C3", lw=0.8, ls="--")
+    a.set_yticks(y)
+    a.set_yticklabels([t.replace("\n", "") for t in WIND_TICK], fontsize=7.2)
+    a.set_xlabel("峰值相对限值的偏差 (%), 越界为正")
+    a.set_title("(b) 峰值相对限值的偏差")
+    legend(a, loc="lower left", fontsize=6.3)
+    a.grid(alpha=0.3, axis="x")
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+# ---------------------------------------------------------------- 分离体落点 (拓展模块 4)
+IMP_MARK = dict(vacuum=("o", "C3"), alpha0=("s", "C0"), alpha12=("^", "C1"), tumbling=("D", "C2"))
+
+
+def _great_circle(lat0, lon0, lat1, lon1, n=120):
+    """两点之间的大圆 (球面线性插值) -> 经度、纬度数组."""
+    a, b = (math.radians(lat0), math.radians(lon0)), (math.radians(lat1), math.radians(lon1))
+    v0 = np.array([math.cos(a[0]) * math.cos(a[1]), math.cos(a[0]) * math.sin(a[1]), math.sin(a[0])])
+    v1 = np.array([math.cos(b[0]) * math.cos(b[1]), math.cos(b[0]) * math.sin(b[1]), math.sin(b[0])])
+    om = math.acos(max(-1.0, min(1.0, float(np.dot(v0, v1)))))
+    t = np.linspace(0.0, 1.0, n)[:, None]
+    v = (np.sin((1.0 - t) * om) * v0 + np.sin(t * om) * v1) / math.sin(om)
+    return np.degrees(np.arctan2(v[:, 1], v[:, 0])), np.degrees(np.arcsin(v[:, 2]))
+
+
+def fig_impact(im, rings, path):
+    """图: 一子级落点. (a) 区域图: 海岸线、发射点、四种气动口径的落点与两者之间的大圆; (b) 标称落点处的散布 (样本与 1σ、3σ 椭圆)."""
+    from matplotlib.path import Path as MPath
+    from matplotlib.patches import Ellipse, PathPatch
+    plt = plots.setup()
+    _style(plt)
+    src, nom, disp = im["source"], im["nominal"], im["dispersion"]
+    W_IN, H_IN = FULL, 3.2
+    fig = plt.figure(figsize=(W_IN, H_IN))
+    lons = [nom[m]["lon"] for m in nom] + [src["lon0"]]
+    lats = [nom[m]["lat"] for m in nom] + [src["lat0"]]
+    x0, x1 = math.floor(min(lons)) - 1.0, math.ceil(max(lons)) + 2.0
+    y0, y1 = math.floor(min(lats)) - 1.0, math.ceil(max(lats)) + 0.5
+    h_a = 2.45 / H_IN                                      # (a) 的坐标框: 高 2.45 英寸, 宽按同样的经纬度间隔画成同样的距离来定
+    w_a = h_a * H_IN * (x1 - x0) * math.cos(math.radians(0.5 * (y0 + y1))) / (y1 - y0) / W_IN
+    a = fig.add_axes([0.085, 0.17, w_a, h_a])
+    if rings:                                              # 陆地: 全部闭合环合成一条复合路径, 外轮廓与湖泊 (走向相反) 按非零环绕规则填充
+        verts, codes = [], []
+        for r in rings:
+            verts.extend(map(tuple, r))
+            codes.extend([MPath.MOVETO] + [MPath.LINETO] * (len(r) - 1))
+        a.add_patch(PathPatch(MPath(np.array(verts), codes), facecolor="#eee6d8", edgecolor="0.4", lw=0.5, zorder=1))
+    glon, glat = _great_circle(src["lat0"], src["lon0"], nom["vacuum"]["lat"], nom["vacuum"]["lon"])
+    a.plot(glon, glat, lw=0.8, ls="--", color="0.45", zorder=2)
+    a.annotate("发射点到落点的大圆", (float(glon[len(glon) // 3]), float(glat[len(glat) // 3])), fontsize=6.3, color="0.3", rotation=33, ha="center", va="bottom")
+    a.plot(src["lon0"], src["lat0"], "*", ms=11, color="C3", mec="k", mew=0.4, ls="none", zorder=5)
+    a.annotate("发射点 (海阳)", (src["lon0"], src["lat0"]), fontsize=6.8, xytext=(5, -9), textcoords="offset points")
+    for i, m in enumerate(nom):
+        mk, col = IMP_MARK[m]
+        a.plot(nom[m]["lon"], nom[m]["lat"], mk, ms=5.5, color=col, ls="none", zorder=6)
+        a.annotate("%s %.1f km" % (MODE_CN[m], nom[m]["ground_km"]), (nom[m]["lon"], nom[m]["lat"]), fontsize=6.3, color=col,
+                   xytext=(9, 13 - 11 * i), textcoords="offset points")
+    a.set_xlim(x0, x1)
+    a.set_ylim(y0, y1)
+    a.set_aspect(1.0 / math.cos(math.radians(0.5 * (y0 + y1))))
+    a.set_xlabel("地理经度 (°E)")
+    a.set_ylabel("地理纬度 (°N)")
+    a.set_title("(a) 一子级落点: 东经 %g~%g°、北纬 %g~%g°" % (x0, x1, y0, y1))
+    a.grid(alpha=0.3, lw=0.4)
+    a = fig.add_axes([0.085 + w_a + 0.125, 0.17, 2.2 / W_IN, 2.2 / H_IN])
+    for m in nom:
+        S = np.array(disp[m]["samples"])
+        a.plot(S[:, 1], S[:, 0], ".", ms=2.0, color=IMP_MARK[m][1], alpha=0.5, label="%s (σ %.2f km)" % (MODE_CN[m], disp[m]["sigma_km"][0]))
+    e = disp["tumbling"]["ellipse"]
+    for k, lw in ((1.0, 1.0), (3.0, 0.8)):
+        a.add_patch(Ellipse((0.0, 0.0), 2.0 * k * e["b_km"], 2.0 * k * e["a_km"], angle=-e["angle_deg"], fill=False, ec="C2", lw=lw,
+                            ls="-" if k == 1.0 else "--", label="翻滚等效口径的 %dσ 椭圆" % int(k)))
+    a.plot(0.0, 0.0, "+", ms=7, color="k", mew=1.0)
+    lim = 1.15 * max(3.0 * e["a_km"], disp["tumbling"]["max_km"])
+    a.set_xlim(-lim, lim)
+    a.set_ylim(-lim, 2.4 * lim)                      # 上方留出一块放图例
+    a.set_aspect("equal")
+    a.set_xlabel("横向偏差 (km)")
+    a.set_ylabel("纵向偏差 (km)")
+    a.set_title("(b) 落点散布 (%d 个样本)" % disp["tumbling"]["n"])
+    legend(a, loc="upper left", fontsize=6.0)
+    a.grid(alpha=0.3)
     return _save(fig, path)

@@ -7,10 +7,12 @@
 """
 import csv
 import json
+import math
 from pathlib import Path
 
 from . import design, optimize, params, report
 from .atmosphere import H_CUT
+from .impact import MODE_CN, MODES as IMP_MODES
 
 DARK = report.DARK
 PHASE_CN = dict(stage1="一级动力段", coast1="级间滑行段", burn1="二级一次点火段", coast2="二级滑行段", burn2="二级二次点火段")
@@ -25,10 +27,11 @@ VN = dict(mpl="有效载荷 $m_{pl}$ (kg)", az="发射方位角 $A_0$ (°)", tb1
           y_e1="二级一次关机时的偏航角 (°)", y_r="二次点火时的偏航角 (°)", y_f="入轨时的偏航角 (°)",
           ta="一级节流斜坡的起点 (s)", eb="一级节流斜坡末端的节流比", tq="节流降推的中心时刻 (s)", eq="节流降推的深度")
 # 图号与表号按出现顺序登记, 正文里的引用从这里取 (putfig / puttab 会核对实际顺序)
-FIGS = ("profile", "loads", "mass", "program", "ground", "compare", "loss", "family", "pareto", "sensitivity", "layouts", "j2")
+FIGS = ("profile", "loads", "mass", "program", "ground", "compare", "loss", "family", "pareto", "sensitivity", "layouts", "j2",
+        "wind_profile", "wind_dispersion", "wind_violation", "impact")
 FIG_FILE = {"mass": "fig_mass_thrust.png", "j2": "fig_j2_recovery.png"}       # 登记名 -> 图片文件名 (缺省 fig_<名>.png)
 TABS = ("key", "g1", "vars", "events", "met", "mass", "program", "orbit", "ev2", "loss", "pareto", "sens", "layouts", "rob", "j2", "rec",
-        "verify", "env")
+        "wind_model", "wind_disp", "wind_viol", "impact_modes", "impact_disp", "verify", "env")
 
 
 def load(path):
@@ -126,7 +129,7 @@ def collect(res_dir, team, pack, design_dir=None):
     want = dict(F=A / "final.json", V=R / ("verify_%s.json" % team), G1=R / "baseline_replay.json", loss=A / "loss.json",
                 sens=A / "sensitivity.json", j2=A / "j2.json", rec=A / "recovery.json", rob=A / "robustness.json",
                 sing=A / "singularity.json", repro=A / "reproducibility.json", de=R / "de_check.json", timing=A / "optimize_timing.json",
-                env=R / "environment.json", backup=A / "backup_same_duration.json")
+                env=R / "environment.json", backup=A / "backup_same_duration.json", mc=A / "wind_mc.json", im=A / "impact.json")
     missing = [str(p) for p in want.values() if not p.exists()]
     if missing:
         raise FileNotFoundError("报告需要的结果文件缺失: " + "; ".join(missing))
@@ -220,7 +223,7 @@ def model(d, C):
            "状态量为")
     d.equation(r"$\boldsymbol{x}=[\,\boldsymbol{r},\ \boldsymbol{v},\ m\,]^{\mathrm{T}}$")
     d.para("其中 $\\boldsymbol{r}$、$\\boldsymbol{v}$ 为位置与速度矢量，$m$ 为瞬时质量。已忽略的效应与赛题说明一致：非球形引力的高阶项（J2 只在拓展模块里计入）、"
-           "姿态动力学与滚转、风与大气扰动、86 km 以上的稀薄区气动、热流与结构变形。地球取圆球（$R_E$ = %s m，%s），"
+           "姿态动力学与滚转、风与大气扰动（风在 8.3 节单独评估）、86 km 以上的稀薄区气动、热流与结构变形。地球取圆球（$R_E$ = %s m，%s），"
            "大气取 US Standard Atmosphere 1976 并按几何高度取值，86 km 以上密度取零、气动关闭。" % ("%.0f" % R.re, sci(R.mu, 9, "\\mu", "m^3/s^2")))
 
     d.h2("2.2  动力学方程、初始条件与事件时序")
@@ -577,6 +580,192 @@ def extensions(d, C):
     putfig(d, C, "j2", "J2 精化与回收预留")
 
 
+# ====================================================================== 8.3 风扰动 (拓展模块 2)
+WIND_CN = dict(qmax="动压", alp_tr="跨声速攻角", alp_atm="攻角（大气段）", alp_vac="攻角（真空段）", nx1="一级轴向过载", nx2="二级轴向过载",
+               nymax="法向过载", alp_rate="攻角变化率")
+WIND_KEYS = ("qmax", "alp_tr", "alp_atm", "alp_vac", "nx1", "nx2", "nymax", "alp_rate")
+DEV_CN = dict(dh="入轨高度 Δh (km)", dv="入轨速度 ΔV (m/s)", dgamma="弹道倾角 Δγ (°)", dinc="轨道倾角 Δi (°)")
+DEV_SCALE = dict(dh=1e-3, dv=1.0, dgamma=1.0, dinc=1.0)
+
+
+def wind_ext(d, C):
+    """拓展模块 2: 风扰动鲁棒性 (蒙特卡洛打靶). 全部数字读自 results/analysis/wind_mc.json."""
+    M = C["mc"]
+    mod, p0, tol, W = M["model"], M["nominal"]["peaks"], M["tolerance"], M["wind"]
+    full, rnd, mo = M["cases"]["full"], M["cases"]["random"], M["mean_only"]
+    gate = mod["gate_vair"]
+    d.h2("8.3  风扰动鲁棒性")
+
+    def fw(k, v):                                                  # 约束峰值的显示值 (动压换成 kPa)
+        return f(v / 1e3 if k == "qmax" else v, 3)
+
+    def fv(k, v, signed=True):                                     # 偏差的显示值 (高度换成 km)
+        return (pm if signed else f)(v * DEV_SCALE[k], 2 if k in ("dh", "dv") else 3)
+
+    def mean_speed(h):
+        for (h0, v0, _), (h1, v1, _) in zip(tab, tab[1:]):
+            if h0 <= h <= h1:
+                return v0 + (v1 - v0) * (h - h0) / (h1 - h0)
+        return tab[-1][1]
+
+    tab = mod["mean_profile"]
+    jet = max(tab, key=lambda r: r[1])
+    d.para("数据包没有风的数据，这里的风场是申报的工程近似（参数见表 %d，全部写在代码 src/wind.py 的顶部），不是发射场的实测风。把大气看成相对地面流动的空气，"
+           "风速只随高度变化，箭体沿弹道依次穿过各层。风剖面由三部分叠加：分层平均风廓线（%s km 处最强，%s m/s），每 %g km 一个随机节点的扰动"
+           "（相邻节点之间的斜率就是随机切变），以及 “1-cos” 形的离散阵风。风只通过相对气流进入气动力，%s km 以上气动关闭，风也就不再起作用。" % (
+               tab_no("wind_model"), f(jet[0], 0), f(jet[1], 0), mod["knot_step_km"], f(H_CUT / 1e3, 0)))
+    i11, i2 = W["stat_h_km"].index(11.0), W["stat_h_km"].index(2.0)
+    sp = W["speed"]
+    puttab(d, C, "wind_model", "风场与打靶的申报参数（数据：results/analysis/wind_mc.json 的 model）", ["项目", "取值"], [
+        ["平均风的水平速度", " / ".join("%g km: %g m/s" % (h, mean_speed(h)) for h in (0.0, 5.0, 11.0, 20.0, 34.0, 50.0, 80.0))],
+        ["平均风的吹向（方位角）", "%g°（地面）到 %g°（高空）" % (tab[0][2], tab[-2][2])],
+        ["随机扰动", "节点间距 %g km；水平标准差 = %g × 平均风速 + %g m/s（11 km 处 %s m/s），垂直标准差 %g m/s" % (
+            mod["knot_step_km"], mod["sig_frac"], mod["sig_floor"], f(mod["sig_frac"] * mean_speed(11.0) + mod["sig_floor"], 1), mod["sig_w"])],
+        ["阵风", "平均 %g 个，中心高度在 0~%g km 均匀分布，全波长 %g~%g km，每个以 %g%% 的概率出现" % (
+            mod["n_slot"] * mod["p_gust"], mod["gust_top_km"], mod["gust_len_km"][0], mod["gust_len_km"][1], 100.0 * mod["p_gust"])],
+        ["阵风的幅值", "水平分量半正态，尺度 %g m/s；垂直分量正态，尺度 %g m/s；方向在水平面内均匀" % (mod["gust_sigma"], mod["gust_w_sigma"])],
+        ["高空收缩", "%g km 以上线性收到 0（86 km 处为 0）" % mod["taper_top_km"]],
+        ["样本与随机数", "%d 个样本，第 k 个用 default_rng([%d, k])，与优化器的种子无关" % (mod["n"], mod["seed"])],
+        ["积分与统计", "步长 %g s（滑行段 %g s），每 %g s 采样逐点取峰值；攻角与攻角变化率自空速 %g m/s 起统计" % (
+            mod["dt"], mod["dt_coast"], mod["record"], gate)]], [0.28, 0.72], "ll", size=7.5,
+        note="按这个模型抽出的剖面，水平风速在 11 km 处的均值是 %s m/s、95%% 分位 %s m/s、最大 %s m/s；2 km 处是 %s、%s、%s m/s。" % (
+            f(sp["mean"][i11], 1), f(sp["p95"][i11], 1), f(sp["max"][i11], 1), f(sp["mean"][i2], 1), f(sp["p95"][i2], 1), f(sp["max"][i2], 1)))
+    putfig(d, C, "wind_profile", "风场示例：(a) 水平风随高度；(b) 名义弹道沿程所见的顺航向与侧向风（点线为跨声速攻角峰与最大动压时刻）")
+
+    d.para("打靶时设计完全不变（程序表、时序、发射方位角都不动），每个样本抽一条风剖面，统计入轨偏差与约束越界。有两点口径需要说明。其一，攻角与攻角变化率从空速达到 "
+           "%g m/s 起统计：起飞后头十几秒上升速度还小，上升速度 30 m/s 时 5 m/s 的横风就对应 9.5° 的攻角，而那里的动压不到限值的 1%%，攻角没有工程意义；"
+           "不设起算速度时，全程口径下攻角的越界概率是 %s%%，峰值都出现在起飞后的头几秒。其二，做了两组样本：“全额风”是平均风加随机部分；“只含随机部分”把平均风去掉，"
+           "相当于发射前按当日风做了风修正之后剩下的散布（一阶近似：没有重新设计带风的程序，只是把可预测的部分从扰动里去掉）。" % (
+               gate, f(100.0 * full["all_flight"]["alp_all"]["p_violation"], 0)))
+    rows = []
+    for k in ("dh", "dv", "dgamma", "dinc"):
+        a, b = full["dispersion"][k], rnd["dispersion"][k]
+        rows.append([DEV_CN[k], "±%g" % (tol[k] * DEV_SCALE[k]), fv(k, mo["dev"][k])] + [fv(k, a[s], s == "mean") for s in ("mean", "std", "p99", "max_abs")]
+                    + [fv(k, b[s], s == "mean") for s in ("mean", "std", "p99", "max_abs")])
+    puttab(d, C, "wind_disp", "风扰动下的入轨偏差（相对无风的名义弹道；数据：results/analysis/wind_mc.json）",
+           ["量", "容差", "只有平均风", "全额风：均值", "标准差", "99% 分位", "最大", "随机部分：均值", "标准差", "99% 分位", "最大"], rows,
+           [0.14, 0.07, 0.09, 0.09, 0.08, 0.08, 0.08, 0.10, 0.08, 0.08, 0.08], "lrrrrrrrrrr", size=7.0,
+           note="均值带符号；99% 分位与最大值取绝对值。“随机部分”即只含随机部分的那组。")
+    putfig(d, C, "wind_dispersion", "风扰动下的终端散布（%d 个样本，虚线为规则容差）：(a) 高度-速度平面；(b) 弹道倾角-轨道倾角平面；(c) 高度偏差的分布" % mod["n"])
+    rows = []
+    for k in WIND_KEYS:
+        a, b = full["constraints"][k], rnd["constraints"][k]
+        rows.append([WIND_CN[k], fw(k, a["limit"]), fw(k, a["nominal"]), "%.1f%%" % (100.0 * a["p_violation"]), fw(k, a["p99"]),
+                     "+" + fw(k, a["max_excess"]) if a["n_violation"] else "—", "%.1f%%" % (100.0 * b["p_violation"]), fw(k, b["p99"]),
+                     "+" + fw(k, b["max_excess"]) if b["n_violation"] else "—"])
+    puttab(d, C, "wind_viol", "风扰动下的约束越界（数据：results/analysis/wind_mc.json）",
+           ["约束", "限值", "无风", "全额风：越界概率", "99% 分位", "最大越界", "随机部分：越界概率", "99% 分位", "最大越界"], rows,
+           [0.19, 0.075, 0.075, 0.12, 0.09, 0.09, 0.145, 0.10, 0.105], "lrrrrrrrr", size=7.5,
+           note="动压单位 kPa，攻角与攻角变化率单位 ° 与 °/s，过载单位 g。99% 分位是各样本峰值分布的分位数；最大越界是超过限值的最大量，没有样本越界时记 —。")
+    putfig(d, C, "wind_violation", "风扰动下的约束越界：(a) 各约束的越界概率；(b) 各样本的峰值相对限值的偏差（越界为正）")
+
+    q, tr = W["key_times"]["qmax"], W["key_times"]["alp_tr"]
+    mq, mt = 100.0 * (1.0 - p0["qmax"] / tol["qmax"]), 100.0 * (1.0 - p0["alp_tr"] / tol["alp_tr"])
+    w_q = 0.5 * (mq / 100.0) * q["v_air"]                             # 把动压裕度用完所需的逆风: 动压正比于相对气流速度的平方
+    w_t = (mt / 100.0 * tol["alp_tr"]) * math.pi / 180.0 * tr["v_air"]   # 把跨声速攻角裕度用完所需的侧风
+    isp = max((r for r in C["rob"]["rows"] if r["case"].startswith("两级比冲")), key=lambda r: abs(r["dh"]))
+    v_seco1 = next(e["v"] for e in C["F"]["events"] if e["name"] == "二级一次关机")
+    km_per = abs(isp["dh"]) / 1e3 / (0.001 * v_seco1)
+    df, dr_ = full["dispersion"], rnd["dispersion"]
+    d.para("全额风下，入轨高度平均偏 %s km（标准差 %s km，绝对值的 99%% 分位 %s km），入轨速度平均偏 %s m/s，轨道倾角平均偏 %s°。去掉平均风之后均值只剩 %s km，"
+           "散布来自随机部分：标准差 %s km，绝对值的 99%% 分位 %s km。按 7.3 节的换算（一次关机速度每差 1 m/s，入轨高度差约 %s km），这相当于一次关机处约 %s m/s 的"
+           "速度误差。四项终端条件同时落在容差内的样本，全额风占 %s%%，只含随机部分占 %s%%。" % (
+               fv("dh", df["dh"]["mean"]), f(df["dh"]["std"] / 1e3, 2), f(df["dh"]["p99"] / 1e3, 2), fv("dv", df["dv"]["mean"]), fv("dinc", df["dinc"]["mean"]),
+               fv("dh", dr_["dh"]["mean"]), f(dr_["dh"]["std"] / 1e3, 2), f(dr_["dh"]["p99"] / 1e3, 2), f(km_per, 1), f(dr_["dh"]["std"] / 1e3 / km_per, 1),
+               f(100.0 * full["within_box"], 1), f(100.0 * rnd["within_box"], 1)))
+    d.para("约束越界集中在动压与跨声速攻角上，原因是没有余量：按本节的采样口径，定稿方案这两项的裕度只有 %s%% 与 %s%%（跨声速攻角按积分器步中点采样的"
+           "真峰值算是 %s%%，见表 %d）。最大动压处（%s s、%s km，相对气流速度约 %s m/s）%s m/s 的逆风就把动压裕度用完，跨声速攻角峰处（%s s、%s km）%s m/s 的侧风"
+           "就把攻角裕度用完；而这两个高度上随机部分的顺航向、侧向分量的标准差分别是 %s 与 %s m/s。" % (
+               f(mq, 2), f(mt, 2), f(100.0 * (1.0 - C["F"]["met"]["alp_tr"] / C["F"]["rule"]["alp_tr"]), 2), tab_no("met"),
+               f(q["t"], 1), f(q["h"] / 1e3, 1), f(q["v_air"], 0), f(w_q, 1), f(tr["t"], 1), f(tr["h"] / 1e3, 1), f(w_t, 2),
+               f(q["along"]["std"], 1), f(tr["cross"]["std"], 1)) +
+           "所以扣掉平均风之后，动压与跨声速攻角的越界概率仍有 %s%% 与 %s%%。全额风下，平均风在最大动压处沿航向的分量是 %s m/s（正值为顺风），动压的越界概率是 %s%%；"
+           "侧向分量的均值是 %s m/s，跨声速攻角的越界概率是 %s%%。" % (
+               f(100.0 * rnd["constraints"]["qmax"]["p_violation"], 1), f(100.0 * rnd["constraints"]["alp_tr"]["p_violation"], 1),
+               f(q["along_mean_only"], 1), f(100.0 * full["constraints"]["qmax"]["p_violation"], 1),
+               f(tr["cross_mean_only"], 1), f(100.0 * full["constraints"]["alp_tr"]["p_violation"], 1)))
+    d.para("真空段的攻角是推力方向与速度的夹角，没有气动载荷的含义，限值同样是 8°。全额风下它的中位数是 %s°，越界概率 %s%%；只含随机部分时是 %s%%。"
+           "这正是因为选定方案离参考系奇异点近（5.3 节）：参考方向随位置转动，在 90° 航程附近转得极快，弹道偏离一点，滑行段里的推力方向相对速度就偏出很多。"
+           "其余各项在全部样本里都没有越界：一级轴向过载、二级轴向过载、法向过载、攻角变化率的最大值分别是 %s、%s、%s g 与 %s°/s。" % (
+               fw("alp_vac", full["constraints"]["alp_vac"]["p50"]), f(100.0 * full["constraints"]["alp_vac"]["p_violation"], 1),
+               f(100.0 * rnd["constraints"]["alp_vac"]["p_violation"], 1),
+               *[fw(k, max(full["constraints"][k]["max"], rnd["constraints"][k]["max"])) for k in ("nx1", "nx2", "nymax", "alp_rate")]))
+    sc = M["step_check"]
+    d.para("入轨高度偏差最大的 1%% 的样本（%d 个）用 %g s 的步长复核，高度偏差最多改变 %s m，是散布标准差的 %s%%，步长不影响上面的结论。" % (
+        sc["n"], sc["dt"], f(sc["max_change"]["dh"], 2), f(100.0 * sc["max_change_over_std"]["dh"], 3)))
+    d.para("这些数字说明：按无风大气优化出来的开环程序对风几乎没有裕度，这是把动压与攻角推到限值附近的代价。实际飞行中有三道环节处理风：发射前按当日实测风做风修正，"
+           "把可预测的部分抵消掉（对应上面的“只含随机部分”）；飞行中由制导关闭终端条件，由减载控制抑制风致攻角；设计上给动压与攻角留出的裕度要盖得住风的预报误差。"
+           "本模块是开环评估，没有模拟这三道环节，给出的越界概率应看作上限。它的局限还有：风场参数是申报的工程近似；阵风的全波长取 %g~%g km，更短的阵风在 %g s 的步长下"
+           "分辨不出来；箭体的姿态响应没有建模。" % (mod["gust_len_km"][0], mod["gust_len_km"][1], mod["dt"]))
+
+
+# ====================================================================== 8.4 分离体落点 (拓展模块 4)
+LAND_CN = {True: "陆地", False: "海", None: "—"}
+
+
+def impact_ext(d, C):
+    """拓展模块 4: 一子级分离后的落点与散布. 全部数字读自 results/analysis/impact.json."""
+    im = C["im"]
+    src, nom, disp, num, par = im["source"], im["nominal"], im["dispersion"], im["numerical"], im["params"]
+    R = C["rocket"]
+    d.h2("8.4  分离体落点")
+    d.para("一子级在级间分离时刻（%s s）被抛离，此时高度 %s km、速度 %s m/s、弹道倾角 %s°，质量 %s t，之后是无动力的自由飞行体。起始状态取自交付弹道的分离事件，"
+           "积分用正式模型的同一套大气与气动表模块：RK4 定步长，%s km 以上步长 %g s，%s~%s km 为 %g s，以下为 %g s，落地点在步内二分定位。"
+           "86 km 以上是无摄动的开普勒运动，解析解与数值积分的无气动落点相差 %s m。" % (
+               f(src["t_sep"], 2), f(src["h"] / 1e3, 2), f(src["v"], 1), f(src["gamma"], 2), f(src["mass"] / 1e3, 0), f(H_CUT / 1e3, 0), par["dt_s"][0],
+               f(par["h_low_m"] / 1e3, 0), f(H_CUT / 1e3, 0), par["dt_s"][1], par["dt_s"][2], f(num["vacuum"]["kepler_shift_m"], 1)))
+    d.para("数据包只给了全箭的气动表，没有分离后一级的升阻特性，所以申报了四种气动口径，把落点夹在一个区间里。无气动：只有引力，落点离发射点最远。零攻角：阻力系数取全箭表的 "
+           "c_x(Ma, 0)，参考面积取全箭的 %s m²，是全箭表能给出的最小阻力。攻角 12 度：阻力系数取全箭表的 c_x(Ma, 12°)（表的钳位值），是全箭表能给出的最大阻力。"
+           "翻滚等效：一级离体后没有姿态控制，按翻滚处理，平均迎风面积取圆柱总表面积的四分之一（级长按 %g m 估，数据包没有给；直径 %s m 由参考面积反推），"
+           "阻力系数取常数 %g。四种口径都不计升力，阻力沿相对气流速度的反方向，不计风。" % (
+               f(R.sref, 2), par["l_stage_m"], f(math.sqrt(4.0 * R.sref / math.pi), 2), par["c_d_roll"]))
+    rng = [nom[m]["ground_km"] for m in IMP_MODES]
+    puttab(d, C, "impact_modes", "四种气动口径下的标称落点（数据：results/analysis/impact.json）",
+           ["口径", "阻力面积 (m²)", "β (kg/m²)", "离发射点 (km)", "航向 (°)", "经度 (°E)", "纬度 (°N)", "分离后 (s)", "落地速度 (m/s)", "减速峰 (g)", "海陆"],
+           [[MODE_CN[m], " / ".join(f(c, 1) if c > 0.0 else "0" for c in nom[m]["drag_area_m2"][1:]),
+             f(nom[m]["beta_kg_m2"][2], 0) if nom[m]["beta_kg_m2"][2] else "—", f(nom[m]["ground_km"], 1), f(nom[m]["bearing"], 1),
+              f(nom[m]["lon"], 3), f(nom[m]["lat"], 3), f(nom[m]["dt_after_sep"], 0), f(nom[m]["speed"], 0), f(nom[m]["decel_max_g"], 1), LAND_CN[nom[m]["land"]]]
+            for m in IMP_MODES],
+           [0.10, 0.12, 0.085, 0.10, 0.07, 0.09, 0.09, 0.085, 0.10, 0.085, 0.06], "lrrrrrrrrrc", size=7.0,
+           note="阻力面积 = 阻力系数 × 参考面积，按 Ma = 2 / 5 / 10 给出；β = 弹道系数 = 质量 / 阻力面积（取 Ma = 5 的值）。离发射点的距离是地固系里从发射点到落点的"
+                "大圆距离，航向自正北顺时针；按 traj 表 Downrange 列的惯性口径（式 D-8）量则是 %s~%s km，两者不同是因为地球在分离后的飞行期间转过了一段。"
+                "经纬度为 WGS84 大地坐标；海陆按随代码附带的海岸线数据（Natural Earth，公有领域）判断。" % (
+                    f(min(nom[m]["arc_km"] for m in IMP_MODES), 1), f(max(nom[m]["arc_km"] for m in IMP_MODES), 1)))
+    on_land = [nom[m]["land"] for m in IMP_MODES] + [disp[m]["land_fraction"] for m in IMP_MODES]
+    all_land = all(z is True for z in on_land[:4]) and all(z == 1.0 for z in on_land[4:] if z is not None)
+    where = ("四种口径的标称落点与全部样本都落在陆地上" if all_land else
+             "标称落点的海陆：" + "、".join("%s%s" % (MODE_CN[m], LAND_CN[nom[m]["land"]]) for m in IMP_MODES))
+    t, v0 = nom["tumbling"], nom["vacuum"]
+    use = ("按这个发射方位角，一子级落在陆地上，实际使用时要另做落区选择或一级受控再入。" if all_land else
+           "落点离海岸线不远，实际使用时要按落区安全的要求另做安排。")
+    d.para("四种口径的落点都在同一片区域：东经 %s°~%s°、北纬 %s°~%s°，离发射点 %s~%s km，航向约 %s°（东北）；%s。"
+           "阻力越大，箭体越早在再入段减速；减速后它随大气一起运动，相对地面几乎没有水平速度，此后只是缓慢下落，所以地面上的距离随阻力增大而缩短。"
+           "翻滚等效口径最接近实际：落点比无气动近 %s km，落地时刻晚 %s s，落地速度 %s m/s，再入减速峰值 %s g。"
+           "赛题不考核落区安全（数据包写明“亦不考核落区安全”），这不影响提交的有效性；作为工程结论，%s" % (
+               f(min(nom[m]["lon"] for m in IMP_MODES), 2), f(max(nom[m]["lon"] for m in IMP_MODES), 2), f(min(nom[m]["lat"] for m in IMP_MODES), 2),
+               f(max(nom[m]["lat"] for m in IMP_MODES), 2), f(min(rng), 1), f(max(rng), 1), f(t["bearing"], 0), where,
+               f(v0["ground_km"] - t["ground_km"], 1), f(t["dt_after_sep"] - v0["dt_after_sep"], 0), f(t["speed"], 0), f(t["decel_max_g"], 1), use))
+    putfig(d, C, "impact", "一子级落点：(a) 海岸线、发射点、四种口径的落点与两者之间的大圆；(b) 标称落点处的散布与 1σ、3σ 椭圆")
+    sd = [disp[m]["sigma_km"] for m in IMP_MODES]
+    el = [disp[m]["ellipse"] for m in IMP_MODES]
+    tilt = max(min(abs(e_["angle_deg"]), 180.0 - abs(e_["angle_deg"])) for e_ in el)     # 长轴与纵向的夹角 (±180° 即与纵向重合)
+    d.para("散布：对分离时刻的状态加申报的误差（位置、速度每个惯性系分量的 3σ 分别为 %g m、%g m/s），每种口径打 %d 个样本，落点在标称落点处的地面坐标系里统计。"
+           "纵向标准差 %s~%s km，横向 %s~%s km；1σ 椭圆的长半轴 %s~%s km、短半轴 %s~%s km，长轴与纵向的夹角不超过 %s°；3σ 椭圆的长半轴不超过 %s km，"
+           "全部样本离各自标称落点最远 %s km。位置误差本身只有百米量级，散布主要来自速度误差经过分离后 %s~%s s 的自由飞行被放大。" % (
+               par["sigma_pos_3s"], par["sigma_vel_3s"], par["n"], f(min(s[0] for s in sd), 2), f(max(s[0] for s in sd), 2), f(min(s[1] for s in sd), 2),
+               f(max(s[1] for s in sd), 2), f(min(e_["a_km"] for e_ in el), 2), f(max(e_["a_km"] for e_ in el), 2), f(min(e_["b_km"] for e_ in el), 2),
+               f(max(e_["b_km"] for e_ in el), 2), f(tilt, 0), f(max(3.0 * e_["a_km"] for e_ in el), 2), f(max(disp[m]["max_km"] for m in IMP_MODES), 2),
+               f(min(nom[m]["dt_after_sep"] for m in IMP_MODES), 0), f(max(nom[m]["dt_after_sep"] for m in IMP_MODES), 0)))
+    puttab(d, C, "impact_disp", "落点散布（相对各口径的标称落点；数据：results/analysis/impact.json）",
+           ["口径", "纵向 σ (km)", "横向 σ (km)", "3σ 长半轴 (km)", "短半轴 (km)", "长轴方向 (°)", "99% 分位 (km)", "最大 (km)", "在陆地上"],
+           [[MODE_CN[m], f(disp[m]["sigma_km"][0], 3), f(disp[m]["sigma_km"][1], 3), f(3.0 * el[i]["a_km"], 2), f(3.0 * el[i]["b_km"], 2), f(el[i]["angle_deg"], 0),
+             f(disp[m]["p99_km"], 2), f(disp[m]["max_km"], 2), ("%.0f%%" % (100.0 * disp[m]["land_fraction"])) if disp[m]["land_fraction"] is not None else "—"]
+            for i, m in enumerate(IMP_MODES)], [0.13, 0.10, 0.10, 0.12, 0.11, 0.11, 0.11, 0.09, 0.09], "lrrrrrrrc", size=7.5,
+           note="纵向沿落地速度的水平投影方向，横向垂直于它、指向航向左侧；长轴方向自纵向起算、逆时针为正（±180° 即与纵向重合）。99% 分位与最大值是样本到标称落点的距离。")
+    d.para("数值核对：步长全部减半后，四种口径的落点最多移动 %s m。这项分析的局限：级长与翻滚阻力系数是申报值；没有考虑风对下落段的影响，也没有考虑再入时的解体与烧蚀。" % (
+        f(max(num[m]["shift_m"] for m in IMP_MODES), 1)))
+
+
 # ====================================================================== 9 交付物
 GROUPS = (("文件格式：表头、编码、分隔符、列数", ("traj: UTF-8", "orbit: UTF-8", "program: UTF-8", "events: 表头")),
           ("方位角、事件顺序与时间序列结构", ("发射方位角", "events: 8 个事件", "traj: 时间非降", "traj: 包含事件表", "traj: 抛离质量", "时序")),
@@ -649,7 +838,8 @@ def closing(d, C):
                tab_no("g1"), tab_no("verify")))
     d.para("**局限**　(1) 选定方案二次点火处的航程角为 %s°，离参考系奇异点不到 1°，数值上可复现，但模型一有扰动，只做配平就会发散，灵敏度只能在离奇异点较远的点上做。"
            "(2) 长滑行弹道对推进性能偏差敏感，开环飞行时比冲偏差 0.1%% 就会让入轨高度偏离约 %s km，要靠制导闭合。"
-           "(3) 节点数有两种读法，选定布局两种都满足，但布局是在 %d 个候选布局里比较出来的，不是节点数的全局最优。(4) 没有做三维风场的蒙特卡洛打靶。" % (
+           "(3) 节点数有两种读法，选定布局两种都满足，但布局是在 %d 个候选布局里比较出来的，不是节点数的全局最优。(4) 风扰动打靶是开环评估，风场参数是申报的工程近似（8.3 节）；"
+           "一子级的落点分析没有考虑再入解体与烧蚀（8.4 节）。" % (
                f(F["range"]["restart"], 1), f(max(abs(r["dh"]) for r in C["rob"]["rows"] if r["case"].startswith("两级比冲")) / 1e3, 1), len(C["layouts"])))
     e1 = next(e for e in F["events"] if e["name"] == "二级一次关机")
     t_fair = next(e["t"] for e in F["events"] if e["name"] == "抛整流罩")
@@ -674,7 +864,7 @@ def build(res_dir, out_pdf, team, pack, design_dir=None, png_dir=None):
     C = collect(res_dir, team, pack, design_dir)
     d = report.Doc(out_pdf, header="赛题一决赛 · 技术报告 · 队号 %s" % team,
                    title="考虑多约束条件的火箭弹道优化与载荷能力评估 · 技术报告", png_dir=png_dir)
-    for part in (cover, summary, model, method, solution, origin, pareto, sensitivity, sensitivity2, extensions, delivery, closing):
+    for part in (cover, summary, model, method, solution, origin, pareto, sensitivity, sensitivity2, extensions, wind_ext, impact_ext, delivery, closing):
         part(d, C)
     return d.save()
 
