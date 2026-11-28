@@ -2,10 +2,13 @@
 
 模式
   replay (默认): 读 design/ 下的存档设计 (定稿方案、延续路径上的候选、各节点布局的最优解, 以及差分进化、可复现性、
-                 重新优化灵敏度、风扰动打靶、分离体落点散布的存档结果), 重新生成四份 CSV、全部图表与报告. 损失分解、
-                 一阶灵敏度、J2、回收预留、数值鲁棒性、奇异点另一侧的解都现算; 重新优化的灵敏度读存档 (加 --resolve-sensitivity
-                 才现算); 蒙特卡洛类的两项 (风扰动打靶、落点散布) 读存档 (加 --mc 才现算).
-  full:          不读存档的设计, 从数据包出发完整优化, 后续步骤与 replay 相同, 灵敏度现算, 并把候选设计与存档逐位比较.
+                 重新优化灵敏度、风扰动打靶 (定稿设计、风鲁棒备选方案、安全起点各一份)、分离体落点散布、制导闭合的配平复核的存档结果),
+                 重新生成四份 CSV、全部图表与报告. 损失分解、一阶灵敏度、J2、回收预留、数值鲁棒性、奇异点另一侧的解、自适应积分器对拍、
+                 风鲁棒备选方案的导出与核验、裕度分析都现算; 重新优化的灵敏度读存档 (加 --resolve-sensitivity 才现算);
+                 蒙特卡洛类的几项 (三次风扰动打靶、落点散布、配平复核、积分器步进缺陷的触发频率统计) 读存档 (加 --mc 才现算).
+                 现算的这几项与存档逐位比较 (结论记在 results/analysis 下的同名 JSON 里), 加 --update-archive 才写回存档.
+  full:          不读存档的设计, 从数据包出发完整优化 (含差分进化交叉验证), 并把候选设计与存档逐位比较;
+                 后续步骤与 replay 相同 (重新优化的灵敏度与蒙特卡洛类的几项同样缺省读存档).
   verify:        只跑单元测试、基准回放和独立校验器.
 
 每一步的耗时写进 <结果目录>/run_log.json. 数据包本身不随代码分发, 由 --data 给出目录.
@@ -14,6 +17,7 @@ import argparse
 import math
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from . import audit as numaudit
-from . import evaluate, glyphs, pipeline, report_build, stages
+from . import evaluate, glyphs, params, pipeline, report_build, stages, wind
 
 ROOT = Path(__file__).resolve().parents[1]
 CODE_FILES = ["run_all.py", "verify.py", "README.md", "requirements.txt",       # 代码包里的顶层文件
@@ -72,13 +76,38 @@ def environment():
                 NumPy=np.__version__, SciPy=scipy.__version__, Matplotlib=matplotlib.__version__, pandas=pandas.__version__)
 
 
+def _pack_problems(folder):
+    """数据包目录的问题: 缺的文件与读不了的文件 -> (缺, 读不了); 目录本身打不开时抛 OSError."""
+    missing = [n for n in params.PACK_FILES if not (folder / n).is_file()]
+    unreadable = [] if missing else [n for n in params.PACK_FILES if not _readable(folder / n)]
+    return missing, unreadable
+
+
+def _readable(path):
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+        return True
+    except OSError:
+        return False
+
+
 def find_data(path=None):
-    """数据包目录: --data 给出的, 否则在几个常见位置里找 (含 rocket_params.txt 的那个)."""
+    """数据包目录: --data 给出的, 否则在几个常见位置里找. 要含数据包的全部文件且都读得了; 找不到时把每个候选目录的问题说清楚,
+    以非零状态退出 (不给评委看 Traceback)."""
     cands = [Path(path)] if path else [ROOT / "data", ROOT / "数据包", ROOT.parent / "千亿航天" / "数据包"]
+    problems = []
     for c in cands:
-        if (c / "rocket_params.txt").exists() and (c / "constraints.txt").exists():
+        try:
+            missing, unreadable = _pack_problems(c)
+        except OSError as exc:                           # 目录本身打不开 (没有权限一类)
+            problems.append("%s (%s)" % (c, exc.strerror or exc))
+            continue
+        if not missing and not unreadable:
             return c.resolve()
-    raise SystemExit("找不到数据包目录 (应含 rocket_params.txt、constraints.txt 等), 请用 --data 给出: " + "; ".join(map(str, cands)))
+        problems.append("%s (%s)" % (c, "、".join(["缺少 " + n for n in missing] + ["读不了 " + n for n in unreadable])))
+    raise SystemExit("找不到完整的数据包目录, 请用 --data 给出 (数据包应含 %s 这 %d 个文件). 各个候选目录的情况: %s" % (
+        "、".join(params.PACK_FILES), len(params.PACK_FILES), "; ".join(problems)))
 
 
 def run_tests(data, log, slow=True):
@@ -243,6 +272,17 @@ def _selfcheck_lines(rows):
     return "".join(out)
 
 
+ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,32}")     # 队号是交付文件名的后缀: 不能带路径分隔符、空格或中文
+
+
+def id_error(team):
+    """队号不合法时返回给用户看的提示, 合法时返回 None (在流程开始前就拦下, 不留到写文件时才抛异常)."""
+    if ID_PATTERN.fullmatch(team):
+        return None
+    return ("队号 --id 只能由字母、数字、下划线、连字符组成（1 到 32 个字符），它用作交付文件名的后缀；现在是 %r。"
+            "默认值 XXXX 是占位符，提交前换成真实队号" % team)
+
+
 def check_readme(F):
     """README 开头手写的结果数字逐个与 final.json 核对, 不一致就直接报错 (免得改了方案忘了改 README).
     "已知局限"一节里手写的两项拓展模块数字 (风扰动打靶、一子级落点) 也与存档核对."""
@@ -251,14 +291,15 @@ def check_readme(F):
     base = 8214.7                                  # 数据包 README 给的基准载荷; loss.json 里另有回放值
     want = ["%.1f kg" % F["payload_fine"], "%.1f%%" % (100.0 * (F["payload_fine"] / base - 1.0)), "%.1f s" % v["tb1"],
             "%.1f s" % v["tcoast"], "%.1f s" % (tl["tf"] - tl["restart"]), "%.1f s" % tl["tf"], "%.1f°" % F["range"]["restart"]]
-    want += _readme_extension_numbers()
+    want += _readme_extension_numbers(F)
     missing = [w for w in want if w not in text]
     if missing:
         raise RuntimeError("README 里的结果数字与定稿方案不一致, 缺: %s" % "、".join(missing))
 
 
-def _readme_extension_numbers():
-    """README "已知局限"里两个拓展模块的数字, 按同一写法从存档里取出来 (四舍五入到整数); 存档不存在的那一项不核对."""
+def _readme_extension_numbers(F):
+    """README 里手写的拓展模块数字, 按同一写法从存档里取出来: "已知局限"里的风扰动打靶与一子级落点 (四舍五入到整数),
+    开头的风鲁棒备选方案 (载荷、代价、打靶越界概率, 位数同报告). 存档不存在的那一项不核对."""
     def r0(x):
         return "%.0f" % math.floor(x + 0.5)
 
@@ -272,7 +313,13 @@ def _readme_extension_numbers():
     if ip.exists():
         I = stages.load(ip)
         g = [I["nominal"][m]["ground_km"] for m in I["params"]["modes"]]
-        out += ["东北约 %s~%s km" % (r0(min(g)), r0(max(g))), "相差不到 %s km" % r0(10.0 * math.ceil((max(g) - min(g)) / 10.0))]
+        out += [                "东北约 %s~%s km" % (r0(min(g)), r0(max(g))), "相差不到 %s km" % r0(10.0 * math.ceil((max(g) - min(g)) / 10.0))]
+    rp, rw = ROOT / "design" / "robust.json", ROOT / "design" / "robust_wind_mc.json"
+    if rp.exists() and rw.exists():
+        B, c = stages.load(rp), stages.load(rw)["cases"]["random"]["constraints"]
+        out += ["载荷 %s kg" % ("%.1f" % B["payload_fine"]), "少 %s kg" % ("%.1f" % -B["d_payload"]),
+                "（%s%%）" % ("%.2f" % (-100.0 * B["d_payload"] / F["payload_fine"])),
+                "降到 %s%%" % ("%.1f" % (100.0 * c["qmax"]["p_violation"])), "跨声速攻角 %s%%" % ("%.1f" % (100.0 * c["alp_tr"]["p_violation"]))]
     return out
 
 
@@ -315,13 +362,17 @@ def main(argv=None):
     ap.add_argument("--resolve-sensitivity", action="store_true",
                     help="现算重新优化的灵敏度 (两种模式都可以; 缺省读存档结果, 省约 7 分半钟, 让 full 模式也在 30 分钟以内)")
     ap.add_argument("--update-archive", action="store_true",
-                    help="full 模式下把本次优化结果写回 design/ 存档 (配合 --resolve-sensitivity 时, 灵敏度结果也写回)")
+                    help="full 模式下把本次优化结果写回 design/ 存档 (配合 --resolve-sensitivity 时, 灵敏度结果也写回; 配合 --mc 时, 蒙特卡洛类的结果也写回)")
     ap.add_argument("--mc", action="store_true",
-                    help="现算蒙特卡洛类的拓展分析: 风扰动打靶 (本机约 5 分钟) 与分离体落点散布. 两种模式缺省都读存档结果; "
-                         "打靶是分析不是求解, 不计入求解时长")
+                    help="现算蒙特卡洛类的分析 (两种模式缺省都读存档结果): 风扰动打靶 (选定方案、风鲁棒备选方案、安全起点各一次)、"
+                         "分离体落点散布、制导闭合的配平复核、积分器步进缺陷的触发频率统计, 本机共约 14 分钟; 现算结果与存档逐位比较; "
+                         "这些是分析不是求解, 不计入求解时长")
     ap.add_argument("--no-tests", action="store_true", help="跳过单元测试")
     ap.add_argument("--png", action="store_true", help="报告每一页另存一张 PNG (检查排版用)")
     args = ap.parse_args(argv)
+    bad_id = id_error(args.id)
+    if bad_id:
+        raise SystemExit(bad_id)
     data = find_data(args.data)
     res = ROOT / args.out
     (res / "analysis").mkdir(parents=True, exist_ok=True)
@@ -350,13 +401,40 @@ def main(argv=None):
     # 重新优化的灵敏度本质上还是优化 (本机约 7 分半钟): 两种模式缺省都读存档, 加 --resolve-sensitivity 才现算.
     # 交付要求写明"单次完整求解 ≤ 30 分钟"; full 模式连它一起现算是 30.5 分钟, 不现算就能回到 30 分钟以内
     which = "compute" if args.resolve_sensitivity else str(ROOT / "design" / "sensitivity_resolved.json")
-    stages.analysis_stage(data, final_path, cand_dir / ("%s.json" % tag_safe), ROOT / "design" / "layouts", res, log, 25, which,
-                          ROOT / "design" / "sensitivity_resolved.json" if (args.update_archive and args.resolve_sensitivity) else None)
-    # 蒙特卡洛类的拓展模块 (风扰动打靶、落点散布) 是分析不是求解: 缺省读存档, 加 --mc 才现算
-    stages.wind_stage(data, final_path, res, log, "compute" if args.mc else str(ROOT / "design" / "wind_mc.json"),
-                      ROOT / "design" / "wind_mc.json" if (args.update_archive and args.mc) else None)
-    stages.impact_stage(data, final_path, res, log, "compute" if args.mc else str(ROOT / "design" / "impact.json"),
-                        ROOT / "design" / "impact.json" if (args.update_archive and args.mc) else None)
+    D = ROOT / "design"
+    stages.analysis_stage(data, final_path, cand_dir / ("%s.json" % tag_safe), D / "layouts", res, log, 25, which, D / "sensitivity_resolved.json",
+                          update=args.update_archive and args.resolve_sensitivity)
+    # 蒙特卡洛类的拓展模块 (风扰动打靶、落点散布) 是分析不是求解: 缺省读存档, 加 --mc 才现算, 现算时与存档逐位比较 (结论记在
+    # results/analysis/<名字>.json 的 identical_to_archive), 加 --update-archive 才写回存档
+    wr = args.update_archive and args.mc                   # 现算之后要不要把结果写回存档 (只比对不写回时存档保持原样)
+    stages.wind_stage(data, final_path, res, log, "compute" if args.mc else str(D / "wind_mc.json"), D / "wind_mc.json", update=wr)
+    stages.impact_stage(data, final_path, res, log, "compute" if args.mc else str(D / "impact.json"), D / "impact.json", update=wr)
+    # 模型正确性的独立证据: 自适应积分器对拍 (现算, 约半分钟; 做不了只提示)
+    stages.adaptive_stage(data, res, args.id, log)
+    # 报告 8.5 节的鲁棒设计权衡: 风鲁棒备选方案 (存档 design/robust.json) 导出并核验, 再对它做一次风打靶 (存档 design/robust_wind_mc.json).
+    # 报告 8.3 节末尾的制导闭合: 安全起点上的风打靶 (存档 design/wind_mc_safe.json) 与精确配平复核 (存档 design/wind_closure.json).
+    # 这三项与风扰动打靶同一套办法: 是分析不是求解, 缺省读存档, 加 --mc 才现算
+    rob_path, safe_path = ROOT / "design" / "robust.json", Path(cand_dir) / ("%s.json" % tag_safe)
+    src = stages.archive_source(D / "robust_wind_mc.json", args.mc, res / "analysis" / "robust_wind_mc.json")
+    if rob_path.exists() and src is not None:
+        stages.wind_stage(data, rob_path, res, log, src, D / "robust_wind_mc.json", update=wr, name="robust_wind_mc", cn="风扰动蒙特卡洛 (风鲁棒备选方案)")
+    if rob_path.exists():
+        stages.robust_stage(data, final_path, rob_path, res, log)
+    src = stages.archive_source(D / "wind_mc_safe.json", args.mc, res / "analysis" / "wind_mc_safe.json")
+    if src is not None:
+        stages.wind_stage(data, safe_path, res, log, src, D / "wind_mc_safe.json", update=wr, name="wind_mc_safe", n=wind.N_SAFE_MC,
+                          cn="风扰动蒙特卡洛 (安全起点)")
+        src = stages.archive_source(D / "wind_closure.json", args.mc, res / "analysis" / "wind_closure.json")
+        if src is not None:
+            stages.closure_stage(data, final_path, safe_path, res, log, src, D / "wind_closure.json", update=wr)
+    # 如实的已知局限: 积分器步进缺陷的触发频率 (成批的数值试验, 现算本机约 50 秒; 与蒙特卡洛类同一套办法, 缺省读存档; 统计不了只提示)
+    try:
+        src = stages.archive_source(D / "step_defect.json", args.mc, res / "analysis" / "step_defect.json")
+        if src is not None:
+            stages.step_defect_stage(data, final_path, cand_dir, res, log, src, D / "step_defect.json", wr)
+    except Exception as exc:  # noqa: BLE001
+        (res / "analysis" / "step_defect.json").unlink(missing_ok=True)
+        print("提示: 积分器步进缺陷的触发频率这次没能统计 (%s: %s), 不影响交付物" % (type(exc).__name__, exc), flush=True)
     glyphs_rec = glyphs.Recorder().start()             # 字体覆盖自检: 记下出图与报告实际画出来的文字
     stages.figures_stage(data, final_path, cand_dir, res, log)
     t0 = time.perf_counter()

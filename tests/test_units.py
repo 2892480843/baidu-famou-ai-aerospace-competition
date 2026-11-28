@@ -253,6 +253,44 @@ def test_package():
           "删掉 %d 套; 剩下 %s" % (removed, left))
 
 
+def test_id():
+    """队号是交付文件名的后缀: 带路径分隔符、空格、中文或超长的队号在流程开始前就被拦下并说明原因 (不留到写文件时才抛异常)."""
+    from src import run
+    bad = ["a/b", "a\\b", "", "我队", "team 01", ".", "..", "x" * 33]
+    check("队号: 非法的队号 (路径分隔符、空、中文、空格、超长) 都给出提示", all(run.id_error(x) for x in bad),
+          [x for x in bad if not run.id_error(x)])
+    check("队号: 合法的队号通过", not any(run.id_error(x) for x in ("XXXX", "12345", "Team_1-a", "x" * 32)), "")
+
+
+def test_table_widths():
+    """表格列宽自适应 (单元不折行): 某列最宽的文字放不下时从有余量的列里匀宽度, 总宽不变; 都放得下时列宽不变."""
+    import tempfile
+    from src import report
+    d = report.Doc(Path(tempfile.mkdtemp()) / "t.pdf")
+    header, rows = ["情形", "载荷 (kg)", "备注"], [["95% 不越界（按选定方案的风致增量定裕度）", "9885.2", "可行"], ["90% 不越界", "9901.8", "可行"]]
+    w = d._fit_widths(header, rows, [0.27, 0.4, 0.33], 7.5)
+
+    def fits(cells, bold):
+        return all(sum(d._width(report.Token(t.text, bold, t.math), 7.5) for t in report.tokenize(c)) <= wi * report.W_TEXT * 0.9 + 1e-9 for c, wi in zip(cells, w))
+    check("列宽自适应: 放不下文字的列变宽, 其余列让出宽度, 总宽不变, 每格都放得下",
+          abs(sum(w) - 1.0) < 1e-9 and w[0] > 0.27 and w[1] < 0.4 and fits(header, True) and all(fits(r, False) for r in rows),
+          "列宽 %s" % [round(x, 4) for x in w])
+    same = d._fit_widths(["a", "b"], [["1", "2"]], [0.5, 0.5], 8.0)
+    check("列宽自适应: 都放得下时列宽不变", same == [0.5, 0.5], str(same))
+    report.plt.close("all")
+
+
+def test_compare_timing():
+    """现算结果与存档的逐位比较不看耗时: 任何一层里的 seconds 都不算 (灵敏度每个情形的每一级各有一个 seconds, 漏掉一层就会把一致判成不一致)."""
+    from src import stages
+    a = dict(x=1.0, seconds=1.23, rows=[dict(seconds=0.5, stages=[dict(seconds=0.1, nit=11), dict(nit=12, seconds=0.2)])])
+    b = dict(x=1.0, seconds=9.99, rows=[dict(seconds=0.7, stages=[dict(seconds=0.9, nit=11), dict(nit=12, seconds=0.3)])])
+    same = lambda u, v: stages._strip(stages._no_timing(u), ()) == stages._strip(stages._no_timing(v), ())   # noqa: E731
+    c = dict(b, rows=[dict(b["rows"][0], stages=[dict(seconds=0.9, nit=13), dict(nit=12, seconds=0.3)])])
+    check("逐位比较: 各层里的耗时不同不算不一致", same(a, b), "")
+    check("逐位比较: 耗时以外的数不同就算不一致", not same(a, c), "")
+
+
 def test_reproducibility():
     """可复现性比对: 候选与差分进化结果逐位比较 (计时字段不计); 只在一侧有的附加结果记为 unpaired, 不算不一致."""
     import tempfile
@@ -413,10 +451,136 @@ def test_audit():
           and audit.find("234", pages) == [] and audit.find("943.4", pages) == [], str([audit.find(z, pages) for z in ("共 10 行", "9943.4", "39.7887", "234", "943.4")]))
 
 
+def test_columns():
+    """交付表的列说明 (src/columns.py 的 COLUMN_DOC): 列名与单位同四张表的表头逐个一致. 它是单位的唯一出处, 报告附录 B 由它生成."""
+    from src import columns, export
+    want = dict(traj=columns.TRAJ_HEADER + export.EXTRA_HEADER, orbit=columns.ORBIT_HEADER, events=columns.EVENT_HEADER, program=columns.PROGRAM_HEADER)
+    unit = lambda name: name[name.index("[") + 1:-1] if "[" in name else "—"       # noqa: E731  列名方括号里的单位; 无量纲或文字列记 —
+    units = columns.header_units()
+    root = Path(__file__).resolve().parents[1]
+    for tab, head in want.items():
+        doc = [c.strip() for n, _, _ in columns.COLUMN_DOC[tab] for c in n.split(",")]
+        same = doc == head
+        for sub in ("submission", "results/submission"):                        # 开发仓库里有交付文件时, 再与文件的表头比一遍
+            p = root / sub / ("%s_XXXX.csv" % tab)
+            if p.exists():
+                same = same and next(csv.reader(open(p, encoding="utf-8"))) == doc
+        check("列说明 %s 表: 列名同表头逐个相同 (共 %d 列)" % (tab, len(head)), same, "、".join(a for a, b in zip(doc, head) if a != b) or "一致")
+        check("列说明 %s 表: 单位同列名方括号里的写法逐个相同" % tab, [units[h] for h in head] == [unit(h) for h in head],
+              "、".join("%s:%s≠%s" % (h, units[h], unit(h)) for h in head if units[h] != unit(h)) or "一致")
+
+
+def test_robust():
+    """鲁棒设计权衡 (src/robust.py): 所需裕度是风致增量的分位数除以规则限值 (两种口径取大); 越界概率曲线的两个端点; 打靶摘要里的越界概率."""
+    from src import robust, wind
+    n = 1000
+    inc = np.linspace(-500.0, 2500.0, n)                                        # 单调递增的"风致增量", 分位数可以手算
+    keys = ("qmax", "alp_tr", "alp_atm", "alp_vac", "alp_max", "nx1", "nx2", "nymax", "alp_rate")
+    mc = dict(tolerance=dict(qmax=40000.0, alp_tr=3.0, alp_atm=8.0, alp_vac=8.0, alp_max=8.0, nx1=4.0, nx2=12.0, nymax=2.0, alp_rate=5.0),
+              nominal=dict(peaks=dict(qmax=39788.0, alp_tr=2.68, alp_atm=5.0, alp_vac=7.45, alp_max=7.45, nx1=3.97, nx2=6.1, nymax=0.1, alp_rate=0.6),
+                           peaks_integrator=dict(qmax=39792.0, alp_tr=2.89, nx1=3.97, nx2=6.1, nymax=0.1)),
+              cases={})
+    for case in ("random", "full"):
+        f = 1.0 if case == "random" else 0.5
+        pk = {k: (mc["nominal"]["peaks"][k] + (inc if k == "qmax" else np.zeros(n))) for k in keys}
+        pi = {k: (mc["nominal"]["peaks_integrator"][k] + (1.01 * inc if k == "qmax" else np.zeros(n))) for k in wind.INT_KEYS}
+        mc["cases"][case] = dict(samples=np.zeros((n, 4)).tolist(), ids=list(range(n)), dispersion=dict(dh=dict(std=4000.0)),
+                                 peaks={k: v.tolist() for k, v in pk.items()}, peaks_integrator={k: v.tolist() for k, v in pi.items()},
+                                 constraints={k: dict(p_violation=float(np.mean(pk[k] > mc["tolerance"][k]))) for k in keys},
+                                 constraints_integrator={k: dict(p_violation=float(np.mean(pi[k] > mc["tolerance"][k]))) for k in pi})
+    req = robust.required(mc)
+    r = req["peaks"]["qmax"]
+    check("裕度: 增量的 95% 分位数与直接算的分位数相同, 裕度 = 分位数 / 规则限值",
+          abs(r["delta"]["0.95"] - np.quantile(inc, 0.95)) < 1e-9 and abs(r["frac"]["0.95"] - np.quantile(inc, 0.95) / 40000.0) < 1e-12,
+          "%.4f 对 %.4f" % (r["delta"]["0.95"], np.quantile(inc, 0.95)))
+    ch = robust.choose(req, 0.95)
+    check("裕度: 设计时取两种口径里较大的一个 (这里积分器口径的增量大 1%), 收紧后的限值 = 规则限值 − 增量",
+          abs(ch["qmax"]["delta"] - 1.01 * np.quantile(inc, 0.95)) < 1e-9 and abs(ch["qmax"]["limit"] - (40000.0 - 1.01 * np.quantile(inc, 0.95))) < 1e-9,
+          "%.4f" % ch["qmax"]["delta"])
+    cv = robust.curve(mc)["peaks"]["qmax"]
+    check("越界概率曲线: 裕度为 0 时等于 P(增量 > 0), 末端等于 P(增量 > 限值 × 横轴上限)", abs(cv["p"][0] - 100.0 * np.mean(inc > 0.0)) < 1e-9
+          and abs(cv["p"][-1] - 100.0 * np.mean(inc > 40000.0 * cv["m_max"] / 100.0)) < 1e-9 and len(cv["p"]) == robust.N_CURVE,
+          "起点 %.1f%%, 末端 %.1f%%" % (cv["p"][0], cv["p"][-1]))
+    sm = robust.summary(mc)
+    check("打靶摘要: 越界概率与逐样本峰值算出的相同, 名义峰值取自无风弹道", abs(sm["cases"]["random"]["table"]["qmax"] - np.mean(39788.0 + inc > 40000.0)) < 1e-12
+          and sm["cases"]["random"]["n"] == n and abs(sm["cases"]["random"]["integrator"]["qmax"] - np.mean(39792.0 + 1.01 * inc > 40000.0)) < 1e-12
+          and sm["peaks"]["table"]["qmax"] == 39788.0 and sm["peaks"]["integrator"]["alp_tr"] == 2.89,
+          "动压 %.3f, 全部不越界 %.3f" % (sm["cases"]["random"]["table"]["qmax"], sm["cases"]["random"]["table"]["all_ok"]))
+
+
+def test_closure(sim, pkg):
+    """制导闭合 (src/wind.py 末尾): 带符号统计量; 复核样本的挑选 (固定种子可复现, 偏差最大的在前); 配平雅可比; 小样本的精确配平与对比; 步进缺陷的探测."""
+    from src import evaluate, stages, wind
+    x, fin = evaluate.load_design(Path(__file__).resolve().parents[1] / "design" / "final.json")
+    trim = tuple(fin["trim_names"])
+    rule = dict(stages.rule_limits(pkg), dh=10e3, dv=50.0, dgamma=0.5, dinc=0.5)
+    mc = wind.monte_carlo(sim, x, rule, n=12)
+    s = wind.signed_stats([-1.0, 0.0, 2.0])
+    check("闭合: 带符号统计量 (均值、带符号的分位数, 分位数按线性插值)",
+          abs(s["mean"] - 1.0 / 3.0) < 1e-12 and abs(s["p95"] - 1.8) < 1e-12 and abs(s["p05"] + 0.9) < 1e-12 and s["p50"] == 0.0
+          and abs(s["p01"] + 0.98) < 1e-12 and abs(s["p99"] - 1.96) < 1e-12 and s["min"] == -1.0 and s["max"] == 2.0, str(s))
+    p1, p2 = wind.pick_samples(mc, 2, 3), wind.pick_samples(mc, 2, 3)
+    tol = np.array([10e3, 50.0, 0.5, 0.5])
+    size = np.max(np.abs(np.array(mc["cases"]["random"]["samples"])) / tol, axis=1)
+    check("闭合: 复核样本的挑选两次相同, 偏差最大的 2 个在前 (按大小降序), 随机 3 个从其余样本里抽",
+          p1 == p2 and [k for k, _ in p1["random"][:2]] == [int(i) for i in np.argsort(-size)[:2]] and [g for _, g in p1["random"]] == ["最大"] * 2 + ["随机"] * 3,
+          str(p1["random"]))
+    check("闭合: 同一组里没有重复的样本", len({k for k, _ in p1["full"]}) == 5 and len({k for k, _ in p1["random"]}) == 5)
+    J = wind.trim_jacobian(sim, x, trim)
+    check("闭合: 配平雅可比是 4×4 的有限矩阵且可逆", J.shape == (4, 4) and np.all(np.isfinite(J)) and abs(np.linalg.det(J)) > 0.0,
+          "载荷列 %s" % np.round(J[:, 0], 4))
+    fo = wind.first_order(sim, x, trim, mc)
+    check("闭合: 一阶闭合的载荷损失标准差为正且有限", all(np.isfinite(fo["cases"][c]["loss"]["std"]) and fo["cases"][c]["loss"]["std"] > 0.0 for c in ("full", "random")),
+          "全额风 %.2f kg, 只含随机部分 %.2f kg" % (fo["cases"]["full"]["loss"]["std"], fo["cases"]["random"]["loss"]["std"]))
+    ex = wind.exact_retrim(pkg, x, trim, mc, fin["layout"], 1, 1, max_iter=3, workers=1)
+    check("闭合: 精确配平对两组各 2 个样本给出逐样本结果 (残差与迭代次数有限)", len(ex["rows"]) == 4 and {r["case"] for r in ex["rows"]} == {"full", "random"}
+          and all(np.isfinite(r["trim_res"]) and len(r["dw"]) == 4 and 1 <= r["iters"] <= 3 for r in ex["rows"]), str([(r["case"], r["k"], r["iters"]) for r in ex["rows"]]))
+    cp = wind.compare(fo, ex)
+    check("闭合: 一阶与精确的对比覆盖两组, 计数等于样本数", set(cp) == {"full", "random"} and all(v["n"] == 2 and v["n_ok"] + v["n_failed"] == 2 for v in cp.values()),
+          str({k: (v["n_ok"], v["n_failed"]) for k, v in cp.items()}))
+    res = sim.fly(evaluate.design.to_program(x), float(x[0]), float(x[1]), dt=0.5, dt_coast=5.0, record=0.5)
+    check("闭合: 正常飞行的二次点火段在积分器里, 不被误判为越过二次点火时刻", not wind.overshot(res))
+    evaluate.design.use_layout("P10Y0")
+
+
+def test_round3(sim, pkg):
+    """第三轮新增的流程工具: 灵敏度情形 (末尾三个带限值延续)、情形设置的字段、按设计文件导出并核验、单级求解、对照项随结果文件增减."""
+    import tempfile
+    from src import audit, evaluate, optimize, robust, stages
+    from src.analysis import SerialEval
+    rule = stages.rule_limits(pkg)
+    first, res, corner = stages.sensitivity_cases(sim.R, rule)
+    check("灵敏度情形: 20 个老情形不变, 其后是 3 个限值延续 (ramp = 3) 的裕度代价情形", len(res) == 23 and [c["name"] for c in res[-3:]] == [robust.COST_NAME % k for k in (2, 4, 6)]
+          and all(c.get("ramp") == 3 for c in res[-3:]) and not any(c.get("ramp") for c in res[:20]), "%d 个情形" % len(res))
+    check("灵敏度情形: 代价情形的限值相对规则限值, 且不比内缩限值松",
+          all(abs(c["tight"]["q"] - min(evaluate.TIGHT["q"], rule["qmax"] * (1.0 - k / 100.0))) < 1e-6
+              and abs(c["tight"]["alp_tr"] - min(evaluate.TIGHT["alp_tr"], rule["alp_tr"] * (1.0 - k / 100.0))) < 1e-9 for c, k in zip(res[-3:], (2, 4, 6))),
+          str([(c["tight"]["q"], round(c["tight"]["alp_tr"], 4)) for c in res[-3:]]))
+    s0, s1 = stages.case_setup(res[0]), stages.case_setup(res[-1])
+    check("灵敏度情形的设置: 没用到 ramp 的情形不多出字段 (老情形的存档不变), 用到的写上", "ramp" not in s0 and s1["ramp"] == 3)
+    root = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory() as tmp:
+        b = stages.backup_export(pkg, root / "design" / "candidates", Path(tmp) / "alt")
+        check("按设计文件导出: 同时长备选方案的四份 CSV 过独立校验器 32 项, 并带 traj 表列峰值",
+              b["available"] and b["checks"] == 32 and not b["failed"] and "met_table" in b and len(b["files"]) == 5,
+              "载荷 %.3f kg, %d 项, 未通过 %d 项" % (b.get("payload_fine", float("nan")), b.get("checks", 0), len(b.get("failed", []))))
+        A = Path(tmp) / "analysis"
+        A.mkdir()
+        W = dict(cases=dict(random=dict(samples=[[0.0, 0.0, 0.0, 0.0]])))
+        check("数字对照: 新增的结果文件不在时, 新增的对照项一项都不列 (报告里相应地如实说明)", audit.extension_items(tmp, A, W, sim.R, 1.0, lambda k: 1) == [])
+    x, fin = evaluate.load_design(root / "design" / "final.json")
+    xs, info = optimize.solve_level(SerialEval(sim), x, dict(evaluate.TIGHT), tuple(fin["trim_names"]), fixed=("tb1",), maxiter=1)
+    check("限值延续: 单级求解在内缩限值上从定稿设计出发能跑通 (起点已可行, 载荷几乎不变)", len(xs) == len(x) and np.all(np.isfinite(xs)) and abs(xs[0] - x[0]) < 5.0,
+          "载荷 %.3f 对 %.3f, %d 次迭代" % (xs[0], x[0], info["nit"]))
+    evaluate.design.use_layout("P10Y0")
+
+
 def main(pkg):
     for _s in (sys.stdout, sys.stderr):           # 控制台编码 (如 Windows 的 GBK) 里没有的字符用问号代替, 不让一行打印中断整个流程
         if hasattr(_s, "reconfigure"):
             _s.reconfigure(errors="replace")
+    if not (Path(pkg) / "rocket_params.txt").is_file():     # 数据包目录给错时说清楚, 不给用户看 Traceback
+        raise SystemExit("数据包目录 %s 里没有 rocket_params.txt. 用法: python tests/test_units.py <数据包目录> [--slow]" % pkg)
     dp = params.DataPack(Path(pkg))
     R, lim = dp.load()
     tab = aero.AeroTable.load(dp.aero_table)
@@ -428,12 +592,19 @@ def main(pkg):
     test_design(dp)
     test_stages()
     test_package()
+    test_id()
+    test_table_widths()
+    test_compare_timing()
     test_reproducibility()
     test_simulator(sim, dp)
     test_counts(sim, dp)
     test_wind(sim, dp, pkg)
     test_impact(sim, dp, pkg)
     test_audit()
+    test_columns()
+    test_robust()
+    test_closure(sim, pkg)
+    test_round3(sim, pkg)
     if "--slow" in sys.argv:
         test_optimize(sim, dp)
     print("约束限值 (来自 constraints.txt): 终端 dh=%.0f m dV=%.0f m/s dgam=%.1f° dinc=%.1f°; 过程 q=%.0f Pa alpha=%.0f/%.0f° "

@@ -154,7 +154,76 @@ def items(res_dir, team, pack, c):
         ("一子级落点离发射点的距离 (km, 翻滚等效口径)", I["nominal"]["tumbling"]["ground_km"], "`impact.json` 的 nominal.tumbling.ground_km",
          fmt(I["nominal"]["tumbling"]["ground_km"], 1), tab("impact_modes") + "、8.4 节"),
     ]
+    it += extension_items(res_dir, A, W, R, mpl, tab)
     return it, V
+
+
+def extension_items(res_dir, A, W, R, mpl_main, tab):
+    """第三轮新增内容的对照项 (8.5 节、2.5 节、8.3 节末尾). 对应的结果文件不在的项不列 (这些文件都是可选的), 所以条数随内容增减.
+
+    res_dir: 结果目录; A: 其下的 analysis; W: 定稿设计的打靶结果; R: 火箭参数 (取二级燃尽后的质量); mpl_main: 定稿方案的载荷; tab: 表号函数.
+    """
+    from .stages import ROBUST_TEAM
+    load = lambda name: json.loads((A / name).read_text(encoding="utf-8"))  # noqa: E731
+    opt = lambda name: load(name) if (A / name).exists() else None          # noqa: E731
+    csv_rows = lambda path: list(csv.DictReader(open(path, encoding="utf-8")))  # noqa: E731
+    B, RM, WR, AD, CL = opt("backup_robust.json"), opt("robust_margin.json"), opt("robust_wind_mc.json"), opt("adaptive_replay.json"), opt("wind_closure.json")
+    it = []
+    if AD is not None:
+        it.append(("自适应积分器对拍: 交付弹道的最大位置差 (m)", AD["adaptive"]["pos"]["max"], "`adaptive_replay.json` 的 adaptive.pos.max",
+                   fmt(AD["adaptive"]["pos"]["max"], 3), tab("replay") + "、2.5 节"))
+        k1 = next(z for z in AD["rk4"] if abs(z["dt"] - 0.1) < 1e-9)
+        it.append(("校验器的 RK4 重放 (0.1 s) 相对精确解的最大位置差 (m)", k1["vs_adaptive"]["pos"]["max"],
+                   "`adaptive_replay.json` 的 rk4 里 dt = 0.1 那一项的 vs_adaptive.pos.max", fmt(k1["vs_adaptive"]["pos"]["max"], 3), tab("replay") + "、2.5 节"))
+    if CL is not None:
+        loss = (np.array(W["cases"]["random"]["samples"]) @ np.array(CL["final"]["first_order"]["inverse"]).T)[:, 0]     # 载荷损失 = (J⁻¹ dev)[0]
+        s = float(np.std(loss, ddof=1))
+        it.append(("制导闭合后载荷代价的标准差 (kg, 定稿设计, 只含随机部分, 一阶估计)", s,
+                   "`wind_mc.json` 的 random 组全部样本的终端偏差右乘 `wind_closure.json` 的 final.first_order.inverse, 第 0 列的标准差", fmt(s, 1),
+                   tab("closure") + "、8.3 节"))
+        S = CL["safe"]
+        Ji, ok = np.array(S["first_order"]["inverse"]), [r for r in S["rows"] if r["case"] == "random" and r["trim_res"] < 1e-2]
+        if ok:
+            d = np.array([-r["dw"][0] for r in ok]) - np.array([(Ji @ np.array(r["dev_before"]))[0] for r in ok])
+            rms = float(np.sqrt(np.mean(d * d)))
+            it.append(("安全起点上精确配平与一阶估计的载荷代价之差 (kg, 均方根, 只含随机部分)", rms,
+                       "`wind_closure.json` 的 safe 组: 收敛样本的 dw[0] 与 (inverse × dev_before)[0] 之差的均方根", fmt(rms, 2), tab("closure") + "、8.3 节"))
+    if RM is not None:
+        c = W["cases"]["random"]
+        for key, cn in (("qmax", "动压"), ("alp_tr", "跨声速攻角")):
+            fr = max(float(np.quantile(np.array(c[pk][key]) - W["nominal"][pk][key], 0.95)) for pk in ("peaks", "peaks_integrator")) / W["tolerance"][key]
+            it.append(("把越界概率压到 5%% 所需的%s裕度 (%%, 两种峰值口径里较大的一个)" % cn, 100.0 * fr,
+                       "`wind_mc.json` 的 random 组逐样本风致增量 (样本峰值减名义峰值) 的 95%% 分位数, 两种口径取大, 除以规则限值", "%.2f%%" % (100.0 * fr),
+                       tab("margin_target") + "、8.5 节"))
+        bb = RM.get("backup") or {}
+        for k, lab in (("p90", "90%"), ("p99", "99%")):
+            o = (bb.get("others") or {}).get(k)
+            if o and o["feasible"]:
+                it.append(("载荷代价: 目标 %s 不越界, 两项同时收紧 (kg)" % lab, -o["d_payload"], "`robust_margin.json` 的 backup.others.%s.d_payload 取负" % k,
+                           fmt(-o["d_payload"], 1), tab("margin_target") + "、8.5 节"))
+        if bb.get("available"):
+            it.append(("风鲁棒备选方案的载荷代价 (kg)", -bb["d_payload"], "`robust_margin.json` 的 backup.d_payload 取负", fmt(-bb["d_payload"], 1),
+                       tab("margin_target") + "、8.5 节"))
+    if B and B.get("available"):
+        rob_csv = Path(res_dir) / "backup_robust" / ("traj_%s.csv" % ROBUST_TEAM)
+        if rob_csv.exists():
+            mpl = float(csv_rows(rob_csv)[-1]["M[kg]"]) - R.s2_burnout_mass
+            it.append(("风鲁棒备选方案的载荷 (kg)", mpl, "`backup_robust/traj_%s.csv` 末行 M[kg] 减 %d" % (ROBUST_TEAM, R.s2_burnout_mass), fmt(mpl, 1),
+                       tab("robust_check") + "、8.5 节"))
+            it.append(("风鲁棒备选方案的载荷代价 (kg, 按两张 traj 表末行复算)", mpl_main - mpl, "定稿方案的载荷减风鲁棒备选方案的载荷", fmt(mpl_main - mpl, 1),
+                       tab("robust_check") + "、8.5 节"))
+        it.append(("风鲁棒备选方案的跨声速攻角峰值 (°, 积分器口径)", B["met"]["alp_tr"], "`backup_robust.json` 的 met.alp_tr", fmt(B["met"]["alp_tr"], 3),
+                   tab("robust_check") + "、8.5 节"))
+    for name, cn in (("robust_wind_mc.json", "风鲁棒备选方案"), ("robust_wind_mc_iter1.json", "风鲁棒备选方案第一次迭代的设计")):
+        Wx = opt(name)
+        if Wx is None:
+            continue
+        c = Wx["cases"]["random"]
+        for key, what in (("qmax", "动压"), ("alp_tr", "跨声速攻角")):
+            p = float(np.mean(np.array(c["peaks"][key]) > Wx["tolerance"][key]))
+            it.append(("%s的%s越界概率 (%%, 只含随机部分, traj 表列口径)" % (cn, what), 100.0 * p,
+                       "`%s` 的 random 组逐样本峰值 (%s) 超过规则限值的样本比例" % (name, key), "%.1f%%" % (100.0 * p), tab("robust_check") + "、8.5 节"))
+    return it
 
 
 def peak_check(c, V, lim):

@@ -1,9 +1,9 @@
 {
  "pdf": "results/submission/report_XXXX.pdf",
- "pages": 22,
- "pages_logged": 22,
- "items": 25,
- "consistent": 25,
+ "pages": 25,
+ "pages_logged": 25,
+ "items": 41,
+ "consistent": 41,
  "pdf_text": "pdftotext",
  "peak_rows": [
   {
@@ -71,17 +71,17 @@
    "report": "9943.4",
    "pages_log": [
     1,
-    7,
+    8,
     11,
-    19,
-    21
+    22,
+    24
    ],
    "pages_pdf": [
     1,
-    7,
+    8,
     11,
-    19,
-    21
+    22,
+    24
    ],
    "where": "摘要、表 1",
    "ok": true
@@ -151,19 +151,19 @@
    "report": "1607.53",
    "pages_log": [
     1,
-    5,
     6,
+    7,
     10,
     12
    ],
    "pages_pdf": [
     1,
-    5,
     6,
+    7,
     10,
     12
    ],
-   "where": "表 1、表 4",
+   "where": "表 1、表 6",
    "ok": true
   },
   {
@@ -172,16 +172,16 @@
    "source": "`events_XXXX.csv` 第 2 行 T[s]",
    "report": "159.29",
    "pages_log": [
-    5,
     6,
+    7,
     10
    ],
    "pages_pdf": [
-    5,
     6,
+    7,
     10
    ],
-   "where": "表 4",
+   "where": "表 6",
    "ok": true
   },
   {
@@ -190,14 +190,14 @@
    "source": "`events_XXXX.csv` 第 6 行 T[s]",
    "report": "364.49",
    "pages_log": [
-    5,
+    6,
     10
    ],
    "pages_pdf": [
-    5,
+    6,
     10
    ],
-   "where": "表 4",
+   "where": "表 6",
    "ok": true
   },
   {
@@ -225,7 +225,7 @@
    "pages_pdf": [
     9
    ],
-   "where": "表 8",
+   "where": "表 10",
    "ok": true
   },
   {
@@ -239,7 +239,7 @@
    "pages_pdf": [
     9
    ],
-   "where": "表 8",
+   "where": "表 10",
    "ok": true
   },
   {
@@ -248,12 +248,12 @@
    "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
    "report": "39.7887",
    "pages_log": [
-    6
+    7
    ],
    "pages_pdf": [
-    6
+    7
    ],
-   "where": "表 5（约束裕度总表）",
+   "where": "表 7（约束裕度总表）",
    "ok": true
   },
   {
@@ -262,12 +262,12 @@
    "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
    "report": "2.6833",
    "pages_log": [
-    6
+    7
    ],
    "pages_pdf": [
-    6
+    7
    ],
-   "where": "表 5（约束裕度总表）",
+   "where": "表 7（约束裕度总表）",
    "ok": true
   },
   {
@@ -276,12 +276,12 @@
    "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
    "report": "7.4538",
    "pages_log": [
-    6
+    7
    ],
    "pages_pdf": [
-    6
+    7
    ],
-   "where": "表 5（约束裕度总表）",
+   "where": "表 7（约束裕度总表）",
    "ok": true
   },
   {
@@ -290,12 +290,12 @@
    "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
    "report": "3.9788",
    "pages_log": [
-    6
+    7
    ],
    "pages_pdf": [
-    6
+    7
    ],
-   "where": "表 5（约束裕度总表）",
+   "where": "表 7（约束裕度总表）",
    "ok": true
   },
   {
@@ -304,12 +304,12 @@
    "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
    "report": "6.1387",
    "pages_log": [
-    6
+    7
    ],
    "pages_pdf": [
-    6
+    7
    ],
-   "where": "表 5（约束裕度总表）",
+   "where": "表 7（约束裕度总表）",
    "ok": true
   },
   {
@@ -318,12 +318,12 @@
    "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
    "report": "0.1180",
    "pages_log": [
-    6
+    7
    ],
    "pages_pdf": [
-    6
+    7
    ],
-   "where": "表 5（约束裕度总表）",
+   "where": "表 7（约束裕度总表）",
    "ok": true
   },
   {
@@ -332,12 +332,12 @@
    "source": "`traj_XXXX.csv` 的 ALP / Ma / Q / NX / NY 列按校验器的口径复算",
    "report": "0.6550",
    "pages_log": [
-    6
+    7
    ],
    "pages_pdf": [
-    6
+    7
    ],
-   "where": "表 5（约束裕度总表）",
+   "where": "表 7（约束裕度总表）",
    "ok": true
   },
   {
@@ -348,16 +348,14 @@
    "pages_log": [
     1,
     2,
-    11,
-    20
+    22
    ],
    "pages_pdf": [
     1,
     2,
-    11,
-    20
+    22
    ],
-   "where": "摘要、表 22",
+   "where": "摘要、表 28",
    "ok": true
   },
   {
@@ -366,10 +364,10 @@
    "source": "`program_XXXX.csv` 的数据行数",
    "report": "共 10 行",
    "pages_log": [
-    7
+    8
    ],
    "pages_pdf": [
-    7
+    8
    ],
    "where": "4.4 节",
    "ok": true
@@ -380,14 +378,14 @@
    "source": "`loss.json` 的 optimized.total.gravity",
    "report": "1117.2",
    "pages_log": [
-    1,
-    10
+    2,
+    11
    ],
    "pages_pdf": [
-    1,
-    10
+    2,
+    11
    ],
-   "where": "表 10、第 1 节",
+   "where": "表 12、第 1 节",
    "ok": true
   },
   {
@@ -396,10 +394,10 @@
    "source": "`j2.json` 的 final.deviation.dinc",
    "report": "-0.1896",
    "pages_log": [
-    13
+    15
    ],
    "pages_pdf": [
-    13
+    15
    ],
    "where": "8.1 节",
    "ok": true
@@ -410,14 +408,20 @@
    "source": "`wind_mc.json` 的 cases.random.dispersion.dh.std 除以 1000",
    "report": "4.16",
    "pages_log": [
-    14,
-    16
+    1,
+    16,
+    17,
+    19,
+    22
    ],
    "pages_pdf": [
-    14,
-    16
+    1,
+    16,
+    17,
+    19,
+    22
    ],
-   "where": "表 18、8.3 节",
+   "where": "表 20、8.3 节",
    "ok": true
   },
   {
@@ -426,12 +430,18 @@
    "source": "`wind_mc.json` 的 cases.random.constraints.qmax.p_violation 乘 100",
    "report": "45.3%",
    "pages_log": [
-    17
+    1,
+    17,
+    18,
+    22
    ],
    "pages_pdf": [
-    17
+    1,
+    17,
+    18,
+    22
    ],
-   "where": "表 19、8.3 节",
+   "where": "表 21、8.3 节",
    "ok": true
   },
   {
@@ -440,12 +450,268 @@
    "source": "`impact.json` 的 nominal.tumbling.ground_km",
    "report": "801.8",
    "pages_log": [
-    18
+    1,
+    19
    ],
    "pages_pdf": [
-    18
+    1,
+    19
    ],
-   "where": "表 20、8.4 节",
+   "where": "表 23、8.4 节",
+   "ok": true
+  },
+  {
+   "name": "自适应积分器对拍: 交付弹道的最大位置差 (m)",
+   "value": 0.2322102613042871,
+   "source": "`adaptive_replay.json` 的 adaptive.pos.max",
+   "report": "0.232",
+   "pages_log": [
+    1,
+    4,
+    5
+   ],
+   "pages_pdf": [
+    1,
+    4,
+    5
+   ],
+   "where": "表 4、2.5 节",
+   "ok": true
+  },
+  {
+   "name": "校验器的 RK4 重放 (0.1 s) 相对精确解的最大位置差 (m)",
+   "value": 0.03526468707182706,
+   "source": "`adaptive_replay.json` 的 rk4 里 dt = 0.1 那一项的 vs_adaptive.pos.max",
+   "report": "0.035",
+   "pages_log": [
+    4,
+    5
+   ],
+   "pages_pdf": [
+    4,
+    5
+   ],
+   "where": "表 4、2.5 节",
+   "ok": true
+  },
+  {
+   "name": "制导闭合后载荷代价的标准差 (kg, 定稿设计, 只含随机部分, 一阶估计)",
+   "value": 14.676674758294494,
+   "source": "`wind_mc.json` 的 random 组全部样本的终端偏差右乘 `wind_closure.json` 的 final.first_order.inverse, 第 0 列的标准差",
+   "report": "14.7",
+   "pages_log": [
+    1,
+    19
+   ],
+   "pages_pdf": [
+    1,
+    19
+   ],
+   "where": "表 22、8.3 节",
+   "ok": true
+  },
+  {
+   "name": "安全起点上精确配平与一阶估计的载荷代价之差 (kg, 均方根, 只含随机部分)",
+   "value": 0.05244720488596209,
+   "source": "`wind_closure.json` 的 safe 组: 收敛样本的 dw[0] 与 (inverse × dev_before)[0] 之差的均方根",
+   "report": "0.05",
+   "pages_log": [
+    3,
+    19
+   ],
+   "pages_pdf": [
+    3,
+    19
+   ],
+   "where": "表 22、8.3 节",
+   "ok": true
+  },
+  {
+   "name": "把越界概率压到 5% 所需的动压裕度 (%, 两种峰值口径里较大的一个)",
+   "value": 4.533687078534456,
+   "source": "`wind_mc.json` 的 random 组逐样本风致增量 (样本峰值减名义峰值) 的 95%% 分位数, 两种口径取大, 除以规则限值",
+   "report": "4.53%",
+   "pages_log": [
+    21
+   ],
+   "pages_pdf": [
+    21
+   ],
+   "where": "表 25、8.5 节",
+   "ok": true
+  },
+  {
+   "name": "把越界概率压到 5% 所需的跨声速攻角裕度 (%, 两种峰值口径里较大的一个)",
+   "value": 46.245903751417046,
+   "source": "`wind_mc.json` 的 random 组逐样本风致增量 (样本峰值减名义峰值) 的 95%% 分位数, 两种口径取大, 除以规则限值",
+   "report": "46.25%",
+   "pages_log": [
+    21
+   ],
+   "pages_pdf": [
+    21
+   ],
+   "where": "表 25、8.5 节",
+   "ok": true
+  },
+  {
+   "name": "载荷代价: 目标 90% 不越界, 两项同时收紧 (kg)",
+   "value": 41.590732583239514,
+   "source": "`robust_margin.json` 的 backup.others.p90.d_payload 取负",
+   "report": "41.6",
+   "pages_log": [
+    21
+   ],
+   "pages_pdf": [
+    21
+   ],
+   "where": "表 25、8.5 节",
+   "ok": true
+  },
+  {
+   "name": "载荷代价: 目标 99% 不越界, 两项同时收紧 (kg)",
+   "value": 161.71656526364495,
+   "source": "`robust_margin.json` 的 backup.others.p99.d_payload 取负",
+   "report": "161.7",
+   "pages_log": [
+    21
+   ],
+   "pages_pdf": [
+    21
+   ],
+   "where": "表 25、8.5 节",
+   "ok": true
+  },
+  {
+   "name": "风鲁棒备选方案的载荷代价 (kg)",
+   "value": 79.5543373011551,
+   "source": "`robust_margin.json` 的 backup.d_payload 取负",
+   "report": "79.6",
+   "pages_log": [
+    1,
+    21
+   ],
+   "pages_pdf": [
+    1,
+    21
+   ],
+   "where": "表 25、8.5 节",
+   "ok": true
+  },
+  {
+   "name": "风鲁棒备选方案的载荷 (kg)",
+   "value": 9863.86,
+   "source": "`backup_robust/traj_ROB.csv` 末行 M[kg] 减 7000",
+   "report": "9863.9",
+   "pages_log": [
+    21,
+    22
+   ],
+   "pages_pdf": [
+    21,
+    22
+   ],
+   "where": "表 27、8.5 节",
+   "ok": true
+  },
+  {
+   "name": "风鲁棒备选方案的载荷代价 (kg, 按两张 traj 表末行复算)",
+   "value": 79.55999999999767,
+   "source": "定稿方案的载荷减风鲁棒备选方案的载荷",
+   "report": "79.6",
+   "pages_log": [
+    1,
+    21
+   ],
+   "pages_pdf": [
+    1,
+    21
+   ],
+   "where": "表 27、8.5 节",
+   "ok": true
+  },
+  {
+   "name": "风鲁棒备选方案的跨声速攻角峰值 (°, 积分器口径)",
+   "value": 1.131238651467601,
+   "source": "`backup_robust.json` 的 met.alp_tr",
+   "report": "1.131",
+   "pages_log": [
+    22
+   ],
+   "pages_pdf": [
+    22
+   ],
+   "where": "表 27、8.5 节",
+   "ok": true
+  },
+  {
+   "name": "风鲁棒备选方案的动压越界概率 (%, 只含随机部分, traj 表列口径)",
+   "value": 2.8000000000000003,
+   "source": "`robust_wind_mc.json` 的 random 组逐样本峰值 (qmax) 超过规则限值的样本比例",
+   "report": "2.8%",
+   "pages_log": [
+    1,
+    21,
+    22
+   ],
+   "pages_pdf": [
+    1,
+    21,
+    22
+   ],
+   "where": "表 27、8.5 节",
+   "ok": true
+  },
+  {
+   "name": "风鲁棒备选方案的跨声速攻角越界概率 (%, 只含随机部分, traj 表列口径)",
+   "value": 7.3999999999999995,
+   "source": "`robust_wind_mc.json` 的 random 组逐样本峰值 (alp_tr) 超过规则限值的样本比例",
+   "report": "7.4%",
+   "pages_log": [
+    1,
+    21,
+    22
+   ],
+   "pages_pdf": [
+    1,
+    21,
+    22
+   ],
+   "where": "表 27、8.5 节",
+   "ok": true
+  },
+  {
+   "name": "风鲁棒备选方案第一次迭代的设计的动压越界概率 (%, 只含随机部分, traj 表列口径)",
+   "value": 2.8000000000000003,
+   "source": "`robust_wind_mc_iter1.json` 的 random 组逐样本峰值 (qmax) 超过规则限值的样本比例",
+   "report": "2.8%",
+   "pages_log": [
+    1,
+    21,
+    22
+   ],
+   "pages_pdf": [
+    1,
+    21,
+    22
+   ],
+   "where": "表 27、8.5 节",
+   "ok": true
+  },
+  {
+   "name": "风鲁棒备选方案第一次迭代的设计的跨声速攻角越界概率 (%, 只含随机部分, traj 表列口径)",
+   "value": 12.9,
+   "source": "`robust_wind_mc_iter1.json` 的 random 组逐样本峰值 (alp_tr) 超过规则限值的样本比例",
+   "report": "12.9%",
+   "pages_log": [
+    21,
+    22
+   ],
+   "pages_pdf": [
+    21,
+    22
+   ],
+   "where": "表 27、8.5 节",
    "ok": true
   }
  ],

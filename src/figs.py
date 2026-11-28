@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import analysis, columns, design, geometry, plots
+from . import analysis, columns, design, geometry, plots, robust
 from .impact import MODE_CN
 from .simulate import EV_LIFTOFF, EV_MECO, EV_RESTART, EV_SECO1, EV_TF
 
@@ -76,7 +76,7 @@ def fig_profile(sim, res, az, path, t_pow=400.0):
     _style(plt)
     T = tab(sim, res, az)
     t, h, v = T["T[s]"], T["Altitude[m]"] / 1e3, T["VI[m/s]"]
-    fig, axs = plt.subplots(2, 2, figsize=(FULL, 4.9))
+    fig, axs = plt.subplots(2, 2, figsize=(FULL, 4.4))
     a = axs[0, 0]
     a.plot(v, h, lw=1.2)
     off = {2: (5, -9), 5: (6, -3), 6: (6, -3), 7: (-26, -3), 8: (6, -3)}
@@ -135,7 +135,7 @@ def fig_loads(sim, res, az, path, rule, t_pow=400.0):
     w = t <= t_pow
     lo, hi = rule["ma_tr"]
     tr = (T["Ma"] >= lo) & (T["Ma"] <= hi)
-    fig, axs = plt.subplots(2, 2, figsize=(FULL, 5.3))
+    fig, axs = plt.subplots(2, 2, figsize=(FULL, 4.9))
     a = axs[0, 0]
     a.plot(T["Ma"][w], T["Q[kPa]"][w], lw=1.2)
     a.axhline(rule["qmax"] / 1e3, color="C3", lw=0.8, ls="--", label="限值 %g kPa" % (rule["qmax"] / 1e3))
@@ -143,7 +143,7 @@ def fig_loads(sim, res, az, path, rule, t_pow=400.0):
     a.set_xlabel("马赫数 Ma")
     a.set_ylabel("动压 q (kPa)")
     a.set_title("(a) 动压 - 马赫数")
-    legend(a, loc="upper center")
+    legend(a, loc="upper right")                     # 峰在左边: 图例放右上角的空白处
     a.grid(alpha=0.3)
     a = axs[0, 1]
     a.plot(t[w], T["ALP[deg]"][w], lw=1.0, label="总攻角 α")
@@ -155,7 +155,7 @@ def fig_loads(sim, res, az, path, rule, t_pow=400.0):
     a.set_xlabel("时间 t (s)")
     a.set_ylabel("总攻角 α (°)")
     a.set_title("(b) 攻角时间历程")
-    legend(a, loc="upper center", ncol=3, bbox_to_anchor=(0.5, -0.2))
+    legend(a, loc="upper center", ncol=3, bbox_to_anchor=(0.5, -0.27), fontsize=6.8)     # 图例放在横轴标签之下 (下面的 h_pad 给它留出位置)
     a.grid(alpha=0.3)
     a = axs[1, 0]
     a.plot(t[w], T["NX[g]"][w], lw=1.0, label="轴向过载 $n_x$")
@@ -167,7 +167,7 @@ def fig_loads(sim, res, az, path, rule, t_pow=400.0):
     a.set_xlabel("时间 t (s)")
     a.set_ylabel("过载 (g)")
     a.set_title("(c) 过载时间历程")
-    legend(a, loc="center right", ncol=1, fontsize=7.0)
+    legend(a, loc="upper right", bbox_to_anchor=(1.0, 0.66), ncol=2, fontsize=6.6, columnspacing=0.8, handlelength=1.4)   # 两列, 夹在二级限值线与一级限值线之间
     a.grid(alpha=0.3)
     a = axs[1, 1]
     tu, au = _uniq(t, T["ALP[deg]"])
@@ -181,21 +181,24 @@ def fig_loads(sim, res, az, path, rule, t_pow=400.0):
     a.set_xlabel("时间 t (s)")
     a.set_ylabel("dα/dt (°/s)")
     a.set_title("(d) 攻角变化率")
-    legend(a, loc="upper right")
+    legend(a, loc="upper right", bbox_to_anchor=(1.0, 0.67), fontsize=6.8)                # 夹在限值线与曲线之间的空白处
     a.grid(alpha=0.3)
-    fig.tight_layout()
+    fig.tight_layout(h_pad=3.4)
     return _save(fig, path)
 
 
-def fig_mass_thrust(sim, res, az, path, t_pow=400.0):
-    """图: 质量时间历程 (全程) 与 推力、秒流量 (动力段)."""
+def fig_mass_program(sim, res, az, path, t_pow=400.0):
+    """图: (a) 质量时间历程 (全程); (b) 推力与秒流量 (动力段); (c) 程序角与节点 (动力段); (d) 滑行段的偏航程序 (参考方向随航程旋转, 越靠近 90 度航程转得越快).
+
+    原先是上下两张图 (质量与推力、程序角), 分属相邻的两个小节; 并成一张 2×2 的图, 省出近半页.
+    """
     plt = plots.setup()
     _style(plt)
     T = tab(sim, res, az)
     t = T["T[s]"]
     w = t <= t_pow
-    fig, axs = plt.subplots(1, 2, figsize=(FULL, 2.5))
-    a = axs[0]
+    fig, axs = plt.subplots(2, 2, figsize=(FULL, 4.0))
+    a = axs[0, 0]
     a.plot(t, T["M[kg]"] / 1e3, lw=1.2)
     for no, e in enumerate(res.events, start=1):
         if e["dm"] > 0.0:
@@ -206,7 +209,7 @@ def fig_mass_thrust(sim, res, az, path, t_pow=400.0):
     a.set_ylabel("全箭质量 M (t)")
     a.set_title("(a) 质量时间历程 (载荷 %.1f kg)" % res.payload())
     a.grid(alpha=0.3)
-    a = axs[1]
+    a = axs[0, 1]
     a.plot(t[w], T["P[kN]"][w] / 1e3, lw=1.2, color="C1", label="推力 P")
     a.set_ylabel("推力 P (MN)", color="C1")
     a2 = a.twinx()
@@ -220,6 +223,35 @@ def fig_mass_thrust(sim, res, az, path, t_pow=400.0):
     a.set_xlabel("时间 t (s)")
     a.set_ylim(0.0, 8.2)
     a2.set_ylim(0.0, 2.6)
+    a.grid(alpha=0.3)
+    a = axs[1, 0]
+    tu, gu = _uniq(t, T["THEfg[deg]"])
+    wp = tu <= t_pow
+    a.plot(tu[wp], gu[wp], lw=0.9, color="0.35", ls="--", label="弹道倾角 γ")
+    a.plot(t[w], T["PHI[deg]"][w], lw=1.2, label="程序俯仰角 PHI")
+    a.plot(t[w], T["PSI[deg]"][w], lw=1.2, label="程序偏航角 PSI")
+    for row in design.program_table(res):
+        if row[0] <= t_pow:
+            a.plot(row[0], row[1], "o", ms=4.5, color="C0", mfc="white", mew=1.0)
+            a.plot(row[0], row[2], "o", ms=4.5, color="C1", mfc="white", mew=1.0)
+    a.set_ylim(-12.0, 112.0)
+    a.set_xlim(0.0, t_pow)
+    mark_events(a, res, t_pow)
+    a.set_xlabel("时间 t (s)")
+    a.set_ylabel("角度 (°)")
+    a.set_title("(c) 程序角与节点 (空心圆)")
+    legend(a, loc="center right")
+    a.grid(alpha=0.3)
+    a = axs[1, 1]
+    psi_req, qn = frame_angles(res, az, sim.R.lat0, sim.R.lon0)
+    wc = (t >= res.tl["seco1"]) & (t <= res.tl["tf"])
+    a.plot(t[wc] - res.tl["seco1"], T["PSI[deg]"][wc], lw=1.2, label="程序偏航角 PSI")
+    a.plot(t[wc] - res.tl["seco1"], psi_req[wc], lw=1.0, color="C2", ls="--", label="推力对准速度所需的偏航角")
+    a.axvline(res.tl["restart"] - res.tl["seco1"], color="0.55", lw=0.5, ls=":")
+    a.set_xlabel("自二级一次关机起的时间 (s)")
+    a.set_ylabel("偏航角 (°)")
+    a.set_title("(d) 滑行段: 参考方向随航程的旋转")
+    legend(a, loc="lower left")
     a.grid(alpha=0.3)
     fig.tight_layout()
     return _save(fig, path)
@@ -237,47 +269,6 @@ def frame_angles(res, az, lat, lon):
     vh = v / np.linalg.norm(v, axis=1)[:, None]
     psi_req = np.degrees(np.arctan2(np.sum(vh * s, axis=1), np.sum(vh * q, axis=1)))
     return psi_req, qn
-
-
-def fig_program(sim, res, az, path, t_pow=400.0):
-    """图: 程序角节点 (动力段) 与 滑行段的偏航程序 (参考方向随航程旋转, 越靠近 90 度航程转得越快)."""
-    plt = plots.setup()
-    _style(plt)
-    T = tab(sim, res, az)
-    t = T["T[s]"]
-    w = t <= t_pow
-    fig, axs = plt.subplots(1, 2, figsize=(FULL, 2.7))
-    a = axs[0]
-    tu, gu = _uniq(t, T["THEfg[deg]"])
-    wp = tu <= t_pow
-    a.plot(tu[wp], gu[wp], lw=0.9, color="0.35", ls="--", label="弹道倾角 γ")
-    a.plot(t[w], T["PHI[deg]"][w], lw=1.2, label="程序俯仰角 PHI")
-    a.plot(t[w], T["PSI[deg]"][w], lw=1.2, label="程序偏航角 PSI")
-    for row in design.program_table(res):
-        if row[0] <= t_pow:
-            a.plot(row[0], row[1], "o", ms=4.5, color="C0", mfc="white", mew=1.0)
-            a.plot(row[0], row[2], "o", ms=4.5, color="C1", mfc="white", mew=1.0)
-    a.set_ylim(-12.0, 112.0)
-    a.set_xlim(0.0, t_pow)
-    mark_events(a, res, t_pow)
-    a.set_xlabel("时间 t (s)")
-    a.set_ylabel("角度 (°)")
-    a.set_title("(a) 程序角与节点 (空心圆)")
-    legend(a, loc="center right")
-    a.grid(alpha=0.3)
-    a = axs[1]
-    psi_req, qn = frame_angles(res, az, sim.R.lat0, sim.R.lon0)
-    wc = (t >= res.tl["seco1"]) & (t <= res.tl["tf"])
-    a.plot(t[wc] - res.tl["seco1"], T["PSI[deg]"][wc], lw=1.2, label="程序偏航角 PSI")
-    a.plot(t[wc] - res.tl["seco1"], psi_req[wc], lw=1.0, color="C2", ls="--", label="推力对准速度所需的偏航角")
-    a.axvline(res.tl["restart"] - res.tl["seco1"], color="0.55", lw=0.5, ls=":")
-    a.set_xlabel("自二级一次关机起的时间 (s)")
-    a.set_ylabel("偏航角 (°)")
-    a.set_title("(b) 滑行段: 参考方向随航程的旋转")
-    legend(a, loc="lower left")
-    a.grid(alpha=0.3)
-    fig.tight_layout()
-    return _save(fig, path)
 
 
 def fig_ground(sim, res, res_base, path):
@@ -377,7 +368,7 @@ def fig_pareto(cands, base, path, alt=None):
     a.plot(peak["tl"]["tf"], peak["payload_fine"], "*", ms=12, color="C3", label="选定方案 %.1f kg" % peak["payload_fine"])
     a.plot(base["tf"], base["payload"], "D", ms=5, color="0.2", label="基准弹道 %.1f kg" % base["payload"])
     if alt:
-        a.plot(alt["tf"], alt["payload"], "p", ms=8, color="C2", label="与基准同时长 %.1f kg" % alt["payload"])
+        a.plot(alt["tf"], alt["payload"], "p", ms=8, color="C2", label="同时长备选方案 %.1f kg" % alt["payload"])
         a.annotate("入轨 %.1f s" % alt["tf"], (alt["tf"], alt["payload"]), fontsize=6.5, color="C2", ha="right",
                    textcoords="offset points", xytext=(-9, 10))
         a.annotate("入轨 %.1f s" % peak["tl"]["tf"], (peak["tl"]["tf"], peak["payload_fine"]), fontsize=6.5, color="C3", ha="right",
@@ -468,10 +459,12 @@ def fig_loss(loss, path):
 
 
 def fig_sensitivity(sens, path):
-    """图: 重新优化口径的灵敏度 (相对名义情形的载荷变化), 一阶口径的估计叠画成空心圆."""
+    """图: 重新优化口径的灵敏度 (相对名义情形的载荷变化), 一阶口径的估计叠画成空心圆.
+
+    名义情形与 "限值同时收紧" 的三个情形 (robust.COST_PREFIX, 报告 8.5 节单独列表) 不画."""
     plt = plots.setup()
     _style(plt)
-    rows = [r for r in sens["resolved"] if not r["case"].startswith("名义")]
+    rows = [r for r in sens["resolved"] if not r["case"].startswith(("名义", robust.COST_PREFIX))]
     first = {r["case"]: r for r in sens["first_order"]}
     ref = next(r["payload_fine"] for r in sens["resolved"] if r["case"].startswith("名义"))
     labels = [r["case"] for r in rows][::-1]
@@ -707,6 +700,48 @@ def fig_wind_violation(mc, path):
     legend(a, loc="lower left", fontsize=6.3)
     a.grid(alpha=0.3, axis="x")
     fig.tight_layout()
+    return _save(fig, path)
+
+
+# ---------------------------------------------------------------- 鲁棒设计权衡 (报告 8.5 节)
+def fig_robust_trade(margin, mc, mcr, path, mcr1=None):
+    """图: 风致越界概率随名义裕度的变化 (只含随机部分; 加性假设), 选定方案与风鲁棒备选方案两个点.
+
+    横轴是名义峰值相对规则限值的裕度, 纵轴是把越界概率压到那么低的概率 (results/analysis/robust_margin.json 的 curve).
+    两种峰值口径各一条线; 两个设计点的横坐标是该口径下的名义裕度, 纵坐标是该口径下打靶得到的越界概率 (实心: 表列口径, 空心: 积分器口径).
+    mcr 是风鲁棒备选方案的打靶结果, mcr1 是第一次迭代设计的打靶 (空心菱形; 加性假设不成立时才有); 没有时只画选定方案.
+    """
+    plt = plots.setup()
+    _style(plt)
+    req = margin["chosen"]["0.95"]
+    fig, axs = plt.subplots(1, 2, figsize=(FULL, 2.7))
+    for a, key, title in zip(axs, ("qmax", "alp_tr"), ("(a) 动压", "(b) 跨声速攻角")):
+        for pk, col, ls in (("peaks", "C0", "-"), ("peaks_integrator", "C1", "--")):
+            c = margin["curve"][pk][key]
+            a.plot(c["margin"], c["p"], color=col, ls=ls, lw=1.2, label=("traj 表列口径" if pk == "peaks" else "积分器口径") + " (逐样本分位数)")
+        x_max = 100.0 * req[key]["frac"]
+        for name, m, mk, col in (("选定方案", mc, "*", "C3"), ("第一次迭代的设计", mcr1, "D", "0.35"), ("风鲁棒备选方案", mcr, "D", "C2")):
+            if m is None:
+                continue
+            for pk, sk, fill in (("peaks", "constraints", col), ("peaks_integrator", "constraints_integrator", "white")):
+                if key not in m["cases"]["random"][pk]:
+                    continue
+                c = m["cases"]["random"][sk][key]
+                x_pt = 100.0 * (1.0 - c["nominal"] / c["limit"])          # 该口径下这个设计的名义裕度
+                x_max = max(x_max, x_pt)
+                a.plot(x_pt, 100.0 * c["p_violation"], mk, ms=9.5 if mk == "*" else 5.5, ls="none",
+                       color=col, mfc=fill, mew=1.1, label=name if pk == "peaks" else None, zorder=5)
+        a.axvline(100.0 * req[key]["frac"], color="0.45", lw=0.7, ls=":", label="所需裕度 (95% 不越界)")
+        a.axhline(5.0, color="C3", lw=0.7, ls="--", label="目标: 越界概率 5%")
+        a.set_xlim(0.0, 1.12 * max(x_max, max(margin["curve"]["peaks"][key]["margin"]) * 0.4))     # 横轴盖住全部设计点
+        a.set_ylim(0.0, 72.0)
+        a.set_title(title)
+        a.set_xlabel("名义裕度 (规则限值的 %)")
+        a.set_ylabel("越界概率 (%)")
+        a.grid(alpha=0.3)
+    h, l = axs[1].get_legend_handles_labels()
+    fig.legend(h, l, loc="lower center", ncol=3, fontsize=6.6, bbox_to_anchor=(0.5, -0.04))
+    fig.tight_layout(rect=(0.0, 0.10, 1.0, 1.0))
     return _save(fig, path)
 
 

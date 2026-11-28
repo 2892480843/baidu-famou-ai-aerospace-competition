@@ -131,3 +131,58 @@ def row_number_format():
     fmt["PHI[deg]"] = fmt["PSI[deg]"] = "{:.6f}"          # 程序角给 6 位, 与程序表一致 (参考表 PHI 4 位、PSI 整列为 0)
     fmt["Downrange[km]"] = "{:.3f}"
     return fmt
+
+
+# 交付表各列的说明: (列名, 单位, 复算公式). 报告附录的 "交付表各列的单位与复算公式" 表由这里生成, 是单位的唯一出处;
+# tests/test_units.py 核对这里声明的列名、单位与四份 CSV 的表头逐个相同. "积分" 指它是动力学方程积分出来的状态量, 不由别的量复算;
+# 公式编号指赛题说明第四章与附录 D 的式号.
+COLUMN_DOC = {
+    "traj": [
+        ("T[s]", "s", "积分时刻：0.5 s 网格加全部飞行特征点"),
+        ("XI[m], YI[m], ZI[m]", "m", "地心惯性系位置 $\\boldsymbol{r}$ 的分量（积分状态量）"),
+        ("VXI[m/s], VYI[m/s], VZI[m/s]", "m/s", "惯性速度 $\\boldsymbol{v}$ 的分量（积分状态量）"),
+        ("Altitude[m]", "m", "$|\\boldsymbol{r}|-R_E$"),
+        ("L[deg], B[deg]", "deg, deg", "星下点地理经度、纬度，式 (D-6)：地球固连系里位置矢量的经度（含地球自转 $\\omega_E t$）与纬度"),
+        ("Downrange[km]", "km", "发射点到现在位置的大圆弧长 $R_E\\arccos(\\hat{\\boldsymbol{r}}_0\\cdot\\hat{\\boldsymbol{r}})$ 除以 1000，式 (D-8)"),
+        ("VI[m/s]", "m/s", "$|\\boldsymbol{v}|$"),
+        ("THEfg[deg]", "deg", "弹道倾角 $\\gamma=\\arcsin(\\hat{\\boldsymbol{r}}\\cdot\\hat{\\boldsymbol{v}})$，式 (4-13)"),
+        ("INC[deg]", "deg", "轨道倾角 $i=\\arccos[(\\boldsymbol{r}\\times\\boldsymbol{v})_z/|\\boldsymbol{r}\\times\\boldsymbol{v}|]$，式 (4-14)"),
+        ("PHI[deg], PSI[deg]", "deg, deg", "程序俯仰角、偏航角：程序表 PHI、PSI 列在该时刻的线性插值"),
+        ("ALP[deg]", "deg", "总攻角 $\\alpha=\\arccos(\\boldsymbol{b}\\cdot\\hat{\\boldsymbol{v}}_{rel})$，式 (4-12)"),
+        ("BET[deg]", "deg", "侧滑角 $\\beta=\\arcsin(\\hat{\\boldsymbol{v}}_{rel}\\cdot\\hat{\\boldsymbol{s}}_p)$，式 (4-12')，$\\hat{\\boldsymbol{s}}_p$ 为 $\\boldsymbol{b}\\times\\hat{\\boldsymbol{r}}$ 的方向"),
+        ("Ma, Q[kPa]", "—, kPa", "马赫数 $V_{rel}/a$（86 km 以上记 0）；动压 $\\frac{1}{2}\\rho V_{rel}^2$ 除以 1000，式 (4-9)"),
+        ("P[kN], Drag[kN]", "kN, kN", "推力除以 1000：一级为式 (4-7) 乘节流比，二级为 $\\eta_T P_{vac}$，关机段为 0；阻力 $q S c_x$ 除以 1000"),
+        ("M[kg], DM[kg/s]", "kg, kg/s", "瞬时质量（积分状态量）；秒流量 $\\eta_T\\dot m_{full}$，关机段为 0"),
+        ("NX[g], NY[g], NZ[g]", "g, g, g", "过载在箭体三个轴上的分量 $\\boldsymbol{e}_i\\cdot(\\boldsymbol{P}+\\boldsymbol{A})/m/g_0$，式 (4-16)；$y$、$z$ 轴的取向见决策记录第 5 条"),
+        ("A0[deg]", "deg", "发射方位角（表尾追加列，整列同值）"),
+    ],
+    "orbit": [
+        ("T[s]", "s", "入轨时刻（traj 表末行时刻）"),
+        ("a[km]", "km", "半长轴 $[\\,2/r-|\\boldsymbol{v}|^2/\\mu\\,]^{-1}$ 除以 1000，由末行位置速度算"),
+        ("e", "—", "偏心率 $|\\boldsymbol{e}|$，$\\boldsymbol{e}=\\boldsymbol{v}\\times\\boldsymbol{h}/\\mu-\\hat{\\boldsymbol{r}}$，$\\boldsymbol{h}=\\boldsymbol{r}\\times\\boldsymbol{v}$"),
+        ("INC[deg]", "deg", "轨道倾角（同 traj 表的 INC）"),
+        ("RAAN[deg], ARGP[deg], TA[deg]", "deg, deg, deg", "升交点赤经、近地点幅角、真近点角：由 $\\boldsymbol{h}$、$\\boldsymbol{e}$、$\\boldsymbol{r}$ 两两之间的夹角算"),
+        ("hp[km], ha[km], Period[s]", "km, km, s", "近地点 / 远地点高度 $a(1\\mp e)-R_E$ 除以 1000；周期 $2\\pi\\sqrt{a^3/\\mu}$"),
+    ],
+    "events": [
+        ("No, Event", "—, —", "序号 1 至 8；事件名"),
+        ("T[s]", "s", "事件时刻（同 traj 表对应行）"),
+        ("Altitude[m], VI[m/s], THEfg[deg]", "m, m/s, deg", "高度、惯性速度、弹道倾角（同 traj 表对应行）"),
+        ("M[kg], dM[kg]", "kg, kg", "事件抛离前的质量；该事件抛离的质量，无抛离记 0"),
+    ],
+    "program": [
+        ("T[s]", "s", "节点时刻（各通道节点时刻的并集）"),
+        ("PHI[deg], PSI[deg]", "deg, deg", "俯仰、偏航通道在该节点的值"),
+        ("Thr", "—", "节流比 $\\eta_T$：一级关机时刻取末端节流比，二级点火时刻为 1.0"),
+    ],
+}
+
+
+def header_units(doc=COLUMN_DOC):
+    """COLUMN_DOC 展开成 {列名: 单位}: 逗号并写的几列拆开, 单位同样并写的跟着拆, 否则这几列共用一个单位."""
+    out = {}
+    for rows in doc.values():
+        for names, unit, _ in rows:
+            cols = [s.strip() for s in names.split(",")]
+            out.update(zip(cols, [s.strip() for s in unit.split(",")] if "," in unit else [unit] * len(cols)))
+    return out

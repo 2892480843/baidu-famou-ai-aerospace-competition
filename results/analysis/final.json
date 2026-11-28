@@ -277,6 +277,11 @@
   ]
  },
  "rows": 3225,
+ "event_location": {
+  "bisection_iterations": 32,
+  "step_s": 0.1,
+  "resolution_s": 2.3283064365386964e-11
+ },
  "range": {
   "restart": 89.30426298865706,
   "tf": 89.56426521930312

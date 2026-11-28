@@ -25,12 +25,19 @@ np.random.default_rng([SEED, k]), 是与优化器无关的独立通道, 任何�
 
 两组样本: "全额风" (平均风 + 随机扰动 + 阵风) 与 "只含随机部分" (去掉平均风). 后者相当于发射前按平均风做了风修正之后剩下的散布
 (一阶近似: 没有重新设计带风的程序, 只是把可预测的平均风从扰动里去掉).
+
+逐样本的峰值
+------------
+除了统计量, 每组样本还存下每个样本的约束峰值, 供 "裕度要多大" 的分析用 (报告 8.5 节): cases.<组>.peaks 是 traj 表列口径
+(与 constraints 同一批数), cases.<组>.peaks_integrator 是积分器口径 (步中点采样, 设计时的内缩限值就是按这个口径定的; 只含动压、
+跨声速攻角与三项过载). 两者的统计分别写在 constraints 与 constraints_integrator.
 """
 import math
+import os
 
 import numpy as np
 
-from . import design
+from . import design, evaluate, optimize
 from .atmosphere import H_CUT
 from .simulate import A_ALP, A_H, A_MA, A_NX, A_NY, A_Q
 
@@ -51,6 +58,7 @@ GRID_STEP = 10.0                   # m, 风剖面的离散间隔
 
 # ---------------- 打靶设置 ----------------
 SEED, N_MC = 42, 1000              # 种子与样本数; 第 k 个样本用 default_rng([SEED, k])
+N_SAFE_MC = 300                    # 安全起点上的打靶样本数 (只给制导闭合的复核用; 与定稿设计的样本用同一组种子)
 DT, DT_COAST, RECORD = 0.5, 5.0, 0.5   # 积分步长 s (与优化阶段相同), 采样间隔 s (与交付的 traj 表相同)
 V_GATE = 100.0                     # m/s, 攻角与攻角变化率从这个空速 (不计风) 起统计
 DT_RECHECK = 0.25                  # s, 对入轨高度偏差最大的 1% 样本再用这个步长复核
@@ -58,6 +66,9 @@ STAT_H = (0.0, 2.0, 5.0, 10.0, 11.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0)  
 N_EXAMPLE = 5                      # 存下前几个样本的剖面, 画图用
 KEYS = ("dh", "dv", "dgamma", "dinc")
 CONS = ("qmax", "alp_tr", "alp_atm", "alp_vac", "alp_max", "nx1", "nx2", "nymax", "alp_rate")     # 约束峰值 (攻角类自空速 V_GATE 起统计)
+# 积分器口径的约束峰值 (评估摘要 met 里的键): 动压、跨声速攻角与三项过载. 全程的攻角与攻角变化率不列: 积分器对它们不设起算速度,
+# 带风时被起飞后头几秒的低速大攻角占住, 没有工程意义 (表列口径的 alp_* 自空速 V_GATE 起统计)
+INT_KEYS = ("qmax", "alp_tr", "nx1", "nx2", "nymax")
 LIMIT_OF = dict(qmax="qmax", alp_tr="alp_tr", alp_atm="alp_max", alp_vac="alp_max", alp_max="alp_max", nx1="nx1", nx2="nx2",
                 nymax="nymax", alp_rate="alp_rate", alp_all="alp_max", alp_rate_all="alp_rate")     # 各峰值对应的限值 (攻角拆成大气段、真空段)
 
@@ -256,6 +267,7 @@ def monte_carlo(sim, x, rule, n=N_MC, seed=SEED, dt=DT, dt_coast=DT_COAST, recor
     wspd, wvert, shear = [], [], []
     along_k, cross_k = {k: [] for k in key}, {k: [] for k in key}
     dev, pk, sid = dict(full=[], random=[]), dict(full=[], random=[]), dict(full=[], random=[])     # 偏差、峰值、样本序号
+    pki = dict(full=[], random=[])                     # 逐样本的积分器口径峰值 (步中点采样, 与设计时用的内缩限值同一口径)
     examples, failed = [], []
     prof_mean = WindProfile.mean(R.re)
     for k in range(n):
@@ -280,19 +292,24 @@ def monte_carlo(sim, x, rule, n=N_MC, seed=SEED, dt=DT, dt_coast=DT_COAST, recor
                 continue
             dev[case].append([float(z) for z in np.array(r.endpoint()) - e0])
             pk[case].append(flight_peaks(r, R, rule, gate))
+            pki[case].append({c: float(r.met[c]) for c in INT_KEYS})
             sid[case].append(k)
 
     tol = np.array([rule["dh"], rule["dv"], rule["dgamma"], rule["dinc"]])
+    p0i = {c: float(nom.met[c]) for c in INT_KEYS}       # 名义弹道的积分器口径峰值
 
     def case_stats(case):
         d = np.array(dev[case]) if dev[case] else np.zeros((0, 4))
         P = {c: np.array([p[c] for p in pk[case]]) for c in pk[case][0]} if pk[case] else {}
+        Pi = {c: np.array([p[c] for p in pki[case]]) for c in INT_KEYS} if pki[case] else {}
         inside = np.all(np.abs(d) <= tol, axis=1) if len(d) else np.zeros(0, bool)
         return dict(n=len(d), dispersion={k: _dev(d[:, i]) for i, k in enumerate(KEYS)},
                     constraints={c: _viol(P[c], rule[LIMIT_OF[c]], p0[c]) for c in CONS},
                     all_flight={c: _viol(P[c], rule[LIMIT_OF[c]], p0[c]) for c in ("alp_all", "alp_rate_all")},
+                    constraints_integrator={c: _viol(Pi[c], rule[LIMIT_OF[c]], p0i[c]) for c in INT_KEYS},
                     peak_time={k: (_dev([p["t_" + k] for p in pk[case]]) if pk[case] else None) for k in ("alp_tr", "alp_atm", "alp_vac", "alp_all")},
-                    within_box=float(inside.mean()) if len(d) else None, n_within=int(inside.sum()), samples=dev[case])
+                    within_box=float(inside.mean()) if len(d) else None, n_within=int(inside.sum()), samples=dev[case], ids=sid[case],
+                    peaks={c: P[c].tolist() for c in CONS}, peaks_integrator={c: Pi[c].tolist() for c in INT_KEYS})
 
     # 步长复核: 入轨高度偏差最大的 1% 样本 (全额风) 用更小的步长重算, 看偏差改变了多少
     dh = np.array([s[0] for s in dev["full"]])
@@ -324,7 +341,7 @@ def monte_carlo(sim, x, rule, n=N_MC, seed=SEED, dt=DT, dt_coast=DT_COAST, recor
                    n_slot=N_SLOT, p_gust=P_GUST, gust_top_km=GUST_TOP, gust_sigma=GUST_SIGMA, gust_w_sigma=GUST_W_SIGMA,
                    gust_len_km=list(GUST_LEN), taper_top_km=TAPER_TOP, grid_step_m=GRID_STEP),
         tolerance=dict(dh=rule["dh"], dv=rule["dv"], dgamma=rule["dgamma"], dinc=rule["dinc"], **{c: rule[LIMIT_OF[c]] for c in CONS}),
-        nominal=dict(endpoint=[float(z) for z in e0], peaks=p0),
+        nominal=dict(endpoint=[float(z) for z in e0], peaks=p0, peaks_integrator=p0i),
         mean_only=dict(dev={k: float(v) for k, v in zip(KEYS, np.array(res_m.endpoint()) - e0)},
                        dev_fine={k: float(v) for k, v in zip(KEYS, fine_m)}, peaks=pm),
         cases=dict(full=case_stats("full"), random=case_stats("random")),
@@ -349,3 +366,176 @@ def _table(a):
     if not len(a):
         return dict(mean=[], std=[], p95=[], max=[])
     return dict(mean=a.mean(axis=0).tolist(), std=a.std(axis=0, ddof=1).tolist(), p95=np.quantile(a, 0.95, axis=0).tolist(), max=a.max(axis=0).tolist())
+
+
+# ---------------- 制导闭合的等效评估 (报告 8.3 节末尾)
+# 打靶是开环的: 设计不变, 风把入轨点吹偏了多少就记多少. 实际飞行中制导会关闭终端条件. 这里不模拟制导律, 只算闭合的代价:
+# 在一个设计点处, 终端偏差 dev 用四个配平分量 (载荷、方位角、滑行时长、一次关机俯仰角) 的一阶代价 Δw = −J⁻¹ dev 吸收,
+# Δw 的第一个分量就是载荷代价. 这与 7.1 节 "一阶口径" 是同一个思想: 最优点处重新优化一阶上等价于只重新配平.
+# "载荷"在这里是个等效量: 它对应的是二级燃尽时多剩或少剩的推进剂.
+# 精确配平的复核在两个设计点上做: 定稿设计 (离参考系奇异点不到 1 度, 带风之后只做配平收不回来 —— 与 7.1 节所说的是同一件事,
+# 如实计数) 与安全起点 (灵敏度分析所在的点, 二次点火处航程角 86.8 度, 配平能收敛, 一阶估计的非线性误差在这里量化).
+N_FINAL = (5, 5)                          # 定稿设计上的复核: 每组取终端偏差最大的 5 个样本, 再随机抽 5 个
+N_SAFE = (10, 20)                         # 安全起点上的复核: 每组取终端偏差最大的 10 个样本, 再随机抽 20 个
+TRIM_TOL, TRIM_ITER = 1e-4, 15            # 复核用的配平: 收敛阈值 (规则容差的 1% 为 1) 与迭代上限
+TRIM_OK = 1e-2                            # 配平残差小于这个值算收敛 (与灵敏度表里取一阶估计的条件相同)
+
+
+def signed_stats(a):
+    """带符号的样本 -> 均值、标准差与带符号的分位数 (分位数不取绝对值: 95% 分位读作 "95% 的样本不超过这个值")."""
+    a = np.asarray(a, float)
+    if not len(a):
+        return dict(mean=None, std=None, min=None, p01=None, p05=None, p50=None, p95=None, p99=None, max=None)
+    return dict(mean=float(a.mean()), std=float(a.std(ddof=1)), min=float(a.min()), p01=float(np.quantile(a, 0.01)),
+                p05=float(np.quantile(a, 0.05)), p50=float(np.quantile(a, 0.5)), p95=float(np.quantile(a, 0.95)),
+                p99=float(np.quantile(a, 0.99)), max=float(a.max()))
+
+
+def overshot(res):
+    """积分器步进缺陷的探测: 二次点火段没有积分 (滑行段越过了二次点火时刻). 只在不记录的积分路径上偶发 —— simulate.advance 的循环
+    终止条件容差 (1e-13 s) 小于 1600 s 量级时刻的浮点分辨率, 滑行段末子步的时刻舍入到略低于段末时, 循环多走一个子步."""
+    return res.ok and not any(s["eng"] == 2 and abs(s["t0"] - res.tl["restart"]) < 1e-9 for s in res.segs)
+
+
+class WindEval:
+    """带一条风剖面的评估接口, 与 analysis.SerialEval 同构 (run), 供配平在这个风场里做中心差分.
+
+    飞行用与打靶相同的带记录方式 (每 0.5 s 采样): 起点的终端偏差与打靶存档里那个样本的偏差是同一批数, 也绕开了上面的步进缺陷
+    (带记录时各积分段的端点都落在网格时刻上, 实测不触发). 探测到缺陷时按不完整弹道处理, 不把它的终端状态当成有效残差.
+    """
+
+    def __init__(self, sim, prof):
+        self.sim, self.prof = sim, prof
+
+    def run(self, xs, dt=DT, dt_coast=DT_COAST):
+        out = []
+        for x in xs:
+            try:
+                r = self.sim.fly(design.to_program(np.asarray(x, float)), float(x[0]), float(x[1]), dt=dt, dt_coast=dt_coast,
+                                 record=RECORD, wind=self.prof)
+                bad = overshot(r)
+                out.append(dict(ok=r.ok and not bad, reason="积分越过了二次点火时刻" if bad else r.reason,
+                                endpoint=list(r.endpoint()) if (r.final is not None and not bad) else None))
+            except (ValueError, ZeroDivisionError, OverflowError) as exc:
+                out.append(dict(ok=False, reason="%s: %s" % (type(exc).__name__, exc), endpoint=None))
+        return out
+
+
+def sample_profile(case, k, re, seed=SEED):
+    """第 k 个样本在某组里用的风剖面: "全额风" 是抽出的整条剖面, "只含随机部分" 去掉其中的平均风 (与打靶同一剖面)."""
+    prof = WindProfile.sample(np.random.default_rng([seed, k]), re)
+    return prof.without_mean() if case == "random" else prof
+
+
+def trim_jacobian(sim, x, names, dt=DT, dt_coast=DT_COAST):
+    """配平雅可比 J = ∂(h_f, V_f, γ_f, i_f) / ∂(names 指出的四个分量), 中心差分, 步长取 design.fd_steps() -> 4 × 4 数组.
+
+    飞行方式与打靶相同 (带记录), 与样本的终端偏差是同一个数值口径.
+    """
+    x = np.asarray(x, float)
+    steps = design.fd_steps()
+    cols = []
+    for n in names:
+        i = design.INDEX[n]
+        xp, xm = x.copy(), x.copy()
+        xp[i], xm[i] = xp[i] + steps[i], xm[i] - steps[i]
+        ep, em = (np.array(sim.fly(design.to_program(z), float(z[0]), float(z[1]), dt=dt, dt_coast=dt_coast, record=RECORD).endpoint())
+                  for z in (xp, xm))
+        cols.append((ep - em) / (2.0 * steps[i]))
+    return np.array(cols).T
+
+
+def first_order(sim, x, names, mc, dt=DT, dt_coast=DT_COAST):
+    """一阶闭合: 打靶得到的全部终端偏差 dev, 配平代价 Δw = −J⁻¹ dev -> 雅可比与两组样本里各配平分量的分布 (载荷给的是损失, 正值为减)."""
+    J = trim_jacobian(sim, x, names, dt, dt_coast)
+    Ji = np.linalg.inv(J)
+    out = dict(jacobian=J.tolist(), inverse=Ji.tolist(), cond=float(np.linalg.cond(J / np.linalg.norm(J, axis=0))),
+               steps={n: float(design.fd_steps()[design.INDEX[n]]) for n in names}, dt=dt, dt_coast=dt_coast, cases={})
+    for case, c in mc["cases"].items():
+        D = np.array(c["samples"]) if c["samples"] else np.zeros((0, 4))
+        W = -(D @ Ji.T)                                   # 每个样本的配平代价 (n, 4); 第 0 个分量为负即载荷要减
+        out["cases"][case] = dict(n=int(len(D)), loss=signed_stats(-W[:, 0]), trim={n: signed_stats(W[:, j]) for j, n in enumerate(names)})
+    return out
+
+
+def pick_samples(mc, n_top, n_random, seed=SEED):
+    """精确配平复核的样本: 每组取终端偏差 (按规则容差归一后最大的分量) 最大的 n_top 个, 再用固定种子的独立通道从其余样本里抽 n_random 个
+    -> {组: [(样本序号, "最大" 或 "随机"), ...]}."""
+    tol = np.array([mc["tolerance"][k] for k in KEYS])
+    picks = {}
+    for ci, (case, c) in enumerate(mc["cases"].items()):
+        dev = np.array(c["samples"]) if c["samples"] else np.zeros((0, 4))
+        ids = c.get("ids") or list(range(len(dev)))
+        size = np.max(np.abs(dev) / tol, axis=1)
+        order = [int(i) for i in sorted(range(len(ids)), key=lambda i: (-size[i], ids[i]))]
+        rest = order[n_top:]
+        pick = [int(i) for i in np.random.default_rng([seed, 1000 + ci]).choice(rest, min(n_random, len(rest)), replace=False)] if rest else []
+        picks[case] = [(ids[i], "最大") for i in order[:n_top]] + [(ids[i], "随机") for i in pick]
+    return picks
+
+
+def _trim_task(args):
+    """(子进程) 在一个样本的风剖面下, 从给定设计出发做完整的牛顿配平 -> 逐样本结果."""
+    x, names, case, k, group, dev_before, e0, dt, dt_coast, tol, max_iter = args
+    sim = evaluate._SIM
+    ev = WindEval(sim, sample_profile(case, k, sim.R.re))
+    xt, res, it = optimize.trim(ev, np.asarray(x, float), names=tuple(names), dt=dt, dt_coast=dt_coast, tol=tol, max_iter=max_iter)
+    d = ev.run([xt], dt, dt_coast)[0]
+    return dict(case=case, k=int(k), group=group, dev_before=[float(v) for v in dev_before],
+                dw=[float(v) for v in (xt - np.asarray(x, float))[[design.INDEX[n] for n in names]]],
+                dev_after=([float(v) for v in np.array(d["endpoint"]) - e0] if d.get("ok") else None), trim_res=float(res), iters=int(it))
+
+
+def exact_retrim(pack, x, names, mc, layout, n_top, n_random, seed=SEED, dt=DT, dt_coast=DT_COAST, tol=TRIM_TOL, max_iter=TRIM_ITER,
+                 workers=None):
+    """精确配平复核: pick_samples 挑出的样本逐个在带风的仿真器上做完整的牛顿配平 (多进程, 每个样本一个任务) -> 逐样本结果.
+
+    步长与飞行方式都和打靶相同, 所以样本的终端偏差与打靶存档里的是同一批数. 风剖面只由样本序号决定, 与优化器的随机数无关.
+    """
+    import multiprocessing as mp
+    x = np.asarray(x, float)
+    e0 = np.array(mc["nominal"]["endpoint"])
+    picks = pick_samples(mc, n_top, n_random, seed)
+    tasks = []
+    for case, lst in picks.items():
+        c = mc["cases"][case]
+        ids = c.get("ids") or list(range(len(c["samples"])))
+        for k, group in lst:
+            tasks.append((x, tuple(names), case, int(k), group, np.array(c["samples"][ids.index(k)]), e0, dt, dt_coast, tol, max_iter))
+    workers = workers or max(1, min(8, (os.cpu_count() or 2) - 2))
+    if workers > 1 and mp.parent_process() is None:
+        with mp.get_context("spawn").Pool(workers, initializer=evaluate._init_worker, initargs=(str(pack), layout)) as pool:
+            rows = pool.map(_trim_task, tasks, chunksize=1)
+    else:
+        evaluate.get_simulator(pack, layout)
+        rows = [_trim_task(t) for t in tasks]
+    return dict(design=dict(payload_fine=float(x[0]), az=float(x[1]), trim_names=list(names)),
+                model=dict(n_top=n_top, n_random=n_random, seed=seed, dt=dt, dt_coast=dt_coast, tol=tol, max_iter=max_iter),
+                picks={case: [[int(k), g] for k, g in lst] for case, lst in picks.items()}, cases=list(picks), rows=rows)
+
+
+def compare(first, exact):
+    """一阶估计与精确配平的对比 (只计收敛的样本): 载荷代价之差 (精确 − 一阶) 的均值、标准差、均方根、最大值, 以及均方根与一阶标准差之比."""
+    Ji, names = np.array(first["inverse"]), exact["design"]["trim_names"]
+    out = {}
+    for case in exact["cases"]:
+        rows = [r for r in exact["rows"] if r["case"] == case]
+        ok = [r for r in rows if r["trim_res"] < TRIM_OK]
+        Wf = -(np.array([r["dev_before"] for r in ok]) @ Ji.T) if ok else np.zeros((0, 4))     # 一阶估计的配平代价
+        We = np.array([r["dw"] for r in ok]) if ok else np.zeros((0, 4))                         # 精确配平的代价
+        lf, le, d = -Wf[:, 0], -We[:, 0], -We[:, 0] + Wf[:, 0]                                   # 载荷损失 (正值为减) 及其差
+        s1 = first["cases"][case]["loss"]["std"]
+        rms = float(np.sqrt(np.mean(d * d))) if len(ok) else None
+        out[case] = dict(
+            n=len(rows), n_ok=len(ok), n_failed=len(rows) - len(ok), failed=[r["k"] for r in rows if r["trim_res"] >= TRIM_OK],
+            trim_res_min_failed=(float(min(r["trim_res"] for r in rows if r["trim_res"] >= TRIM_OK)) if len(ok) < len(rows) else None),
+            trim_res_max_failed=(float(max(r["trim_res"] for r in rows if r["trim_res"] >= TRIM_OK)) if len(ok) < len(rows) else None),
+            loss_exact=signed_stats(le), loss_first_converged=signed_stats(lf), iters_max=int(max(r["iters"] for r in rows)),
+            trim_res_max_ok=float(max(r["trim_res"] for r in ok)) if ok else None,
+            diff=None if not len(ok) else dict(mean=float(d.mean()), std=float(d.std(ddof=1)) if len(ok) > 1 else 0.0, rms=rms,
+                                               min=float(d.min()), max=float(d.max()), max_abs=float(np.abs(d).max())),
+            rms_over_std=(rms / s1) if (rms is not None and s1) else None,
+            max_abs_over_std=(float(np.abs(d).max()) / s1) if (len(ok) and s1) else None,
+            components={n: dict(rms_diff=float(np.sqrt(np.mean((We[:, j] - Wf[:, j]) ** 2))), rms_first=float(np.sqrt(np.mean(Wf[:, j] ** 2))))
+                        for j, n in enumerate(names)} if ok else None)
+    return out

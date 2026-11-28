@@ -2,6 +2,7 @@
 
 每一页是一张 A4 尺寸的 Figure. 内容 (标题、段落、公式、表格、图、题注) 从上往下流式放置, 放不下就换页.
 文字宽度用渲染器实测后折行: 中文按字折行, 西文尽量在空格处折, 行首不出现收尾类标点.
+表格单元不折行: 某一列最宽的文字放不下时, 从有余量的列里匀宽度过来 (总宽不变).
 段落里可以用 **粗体** 与 $行内公式$ (Matplotlib 的 mathtext).
 
 字体: 优先用随代码附带的开源中文字体 (assets/fonts, 思源黑体, SIL OFL 许可), 其次按常见系统中文字体回退.
@@ -30,6 +31,8 @@ FALLBACK = ["PingFang SC", "Heiti SC", "Songti SC", "Microsoft YaHei", "SimHei",
 CLOSE = "，。、；：？！）》」』”’%℃…—～)"     # 不能出现在行首
 OPEN = "（《「『“‘("                          # 不能出现在行尾 (西文括号跟住后面的内容)
 DARK = "#0b3d6e"
+CAP_LEAD = 9.0 * 1.5 / 72.0                  # 表题每行的行高 (inch): 9 pt 字, 1.5 倍行距
+CELL_PAD = 0.05                              # 表格单元两侧的内边距 (相对单元格宽度的比例)
 
 
 def _quiet_font_log():
@@ -333,6 +336,29 @@ class Doc:
         self.y += h + 0.18
 
     # ------------------------------------------------------------ 表
+    def _fit_widths(self, header, rows, widths, size):
+        """列宽自适应 -> 调整后的各列宽 (占正文宽的比例). 每列不小于该列最宽的文字 (表头按粗体量) 加内边距; 不够的部分从各列的余量里按比例匀出来,
+        总宽不变. 都放得下时原样返回; 怎么匀都不够时 (各列文字总宽超过正文宽) 按需要的比例分配, 并打印提示."""
+        widths = list(widths or [1.0 / len(header)] * len(header))
+        if len(widths) != len(header):
+            return widths
+        need = []
+        for c in range(len(widths)):
+            wmax = 0.0
+            for r, row in enumerate([header] + rows):
+                if c < len(row):                       # 一个单元的宽度是它各个片段宽度之和 (公式按渲染后的宽度算)
+                    wmax = max(wmax, sum(self._width(Token(t.text, t.bold or r == 0, t.math), size) for t in tokenize(str(row[c]))))
+            need.append(wmax / (1.0 - 2.0 * CELL_PAD) / W_TEXT)
+        short = [max(0.0, n - w) for n, w in zip(need, widths)]
+        if not any(short):
+            return widths
+        slack = [max(0.0, w - n) for n, w in zip(need, widths)]
+        total = sum(short)
+        if total > sum(slack) + 1e-9:
+            print("提示: 表 %d 各列的文字总宽超过正文宽度, 列宽按需要的比例分配 (文字会略挤出各自的列): %s" % (self.n_tab + 1, header), flush=True)
+            return [n / sum(need) for n in need]
+        return [w + sh - sl * total / sum(slack) for n, w, sh, sl in zip(need, widths, short, slack)]
+
     def table(self, caption, header, rows, widths=None, size=8.0, align=None, note=None):
         """三线表: 表题在上, 注在下. widths 为各列宽 (占正文宽的比例, 缺省均分); align 为各列对齐方式 (l / c / r).
 
@@ -342,9 +368,11 @@ class Doc:
         n = len(rows) + 1
         h = n * (size * 2.0 / 72.0) + 0.02
         note_lines = self._layout("注：" + note, 7.5, W_TEXT) if note else []
-        need = 0.21 + h + 0.03 + len(note_lines) * 7.5 * 1.5 / 72.0 + (0.08 if note else 0.10)
+        cap_lines = self._layout("表 %d  %s" % (self.n_tab + 1, caption), 9.0, W_TEXT)     # 表题同图题: 按实测宽度折行, 过长也不会伸出页面
+        widths = self._fit_widths(header, rows, widths, size)       # 单元不折行: 放不下文字的列从有余量的列里匀宽度
+        need = len(cap_lines) * CAP_LEAD + h + 0.03 + len(note_lines) * 7.5 * 1.5 / 72.0 + (0.08 if note else 0.10)
         self.n_tab += 1
-        draw = lambda num=self.n_tab: self._draw_table(num, caption, header, rows, widths, size, align, note_lines, h)  # noqa: E731
+        draw = lambda num=self.n_tab, caps=cap_lines: self._draw_table(num, caps, header, rows, widths, size, align, note_lines, h)  # noqa: E731
         if self.head:                                # 紧跟标题的表不往后排; 同类图表还有排队的, 先把它们放下
             if any(p[2] == "表" for p in self.pending):
                 self.flush()
@@ -353,13 +381,17 @@ class Doc:
         elif self.defer("表", need, draw):
             return
         self._place_head()
-        self._draw_table(self.n_tab, caption, header, rows, widths, size, align, note_lines, h)
+        self._draw_table(self.n_tab, cap_lines, header, rows, widths, size, align, note_lines, h)
 
-    def _draw_table(self, num, caption, header, rows, widths, size, align, note_lines, h):
+    def _draw_table(self, num, cap_lines, header, rows, widths, size, align, note_lines, h):
         if self.log is not None:                            # 表格的单元不是经 _text 画的: 在这里逐格记下
             self.log.extend((len(self.pages) + 1, str(c)) for row in [header] + rows for c in row)
-        self._text(ML, self.y, "表 %d  %s" % (num, caption), 9.0, True)
-        self.y += 0.21
+        for toks, w in cap_lines:                          # 表题 (粗体), 逐行画
+            for t in toks:
+                t.bold = True
+            self._draw_line(toks, ML, self.y, 9.0)
+            self.y += CAP_LEAD
+        self.y += 0.03
         n = len(rows) + 1
         ax = self.fig.add_axes([ML / A4[0], 1.0 - (self.y + h) / A4[1], W_TEXT / A4[0], h / A4[1]])
         ax.axis("off")
@@ -376,7 +408,7 @@ class Doc:
             ha = {"l": "left", "c": "center", "r": "right"}[align[col]]
             cell.set_text_props(ha=ha)
             cell._loc = ha
-            cell.PAD = 0.05
+            cell.PAD = CELL_PAD
             if r == 0:
                 cell.get_text().set_fontweight("bold")
                 cell.set_facecolor("#eaf1f8")

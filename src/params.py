@@ -45,6 +45,8 @@ def _range(d, sec, key):
 
 # 数据包基准算例 (README "基准算例要点"): 回放基准弹道、生成初值时使用
 BASELINE = dict(mpl=8214.70, az=42.94, tb1=166.19, tcoast=352.13)     # 载荷 kg, 发射方位角 deg, 二级一次点火时长 s, 滑行时长 s
+PACK_FILES = ("rocket_params.txt", "constraints.txt", "aero_table.csv", "baseline_pitch_program.csv", "ref_trajectory.csv",
+              "ref_orbit.csv", "ref_events.csv")                     # 数据包里运行要用的全部文件 (README.md 不算); 一键流程启动时逐个核对
 
 
 @dataclass(frozen=True)

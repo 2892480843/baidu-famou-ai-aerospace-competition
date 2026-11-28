@@ -29,6 +29,10 @@ EV_LIFTOFF, EV_MECO, EV_SEP, EV_IGN, EV_FAIR, EV_SECO1, EV_RESTART, EV_TF = (
 
 # 表 3-3 记录事件行时输出所用的发动机状态 (沿用参考表做法: 关机行记关机后, 入轨行记关机前)
 EVENT_ENGINE = {EV_LIFTOFF: 1, EV_MECO: 0, EV_SEP: 0, EV_IGN: 2, EV_SECO1: 0, EV_RESTART: 2, EV_TF: 2}
+BISECT = 32                               # 步内事件 (抛罩) 二分定位的次数: 步长 h 除以 2 的这么多次方
+# 积分段内 "是否已积到段末" 的时刻容差 (s). 已知的数值缺陷, 没有修 (决策记录 #51): 它小于 1600 s 量级时刻的浮点分辨率 (约 2.3e-13 s),
+# 段末子步的时刻舍入到略低于段末时循环会多走一个子步. 只在不记录输出的路径上偶发 (优化器的评估路径); 带记录时各段端点都落在网格时刻上, 不触发.
+END_TOL = 1e-13
 
 
 def _lagrange(pts, t):
@@ -292,7 +296,7 @@ class Simulator:
         def locate(t, y, h, eng, hit):
             """在步 [0, h] 内二分出 hit(部分步末端状态) 首次为真的步长."""
             lo, hi = 0.0, h
-            for _ in range(32):
+            for _ in range(BISECT):
                 mid = 0.5 * (lo + hi)
                 if hit(step(t, y, mid, eng)[0]):
                     hi = mid
@@ -408,7 +412,7 @@ class Simulator:
                 n = max(1, math.ceil((b - a) / (dt_coast if high else dt) - 1e-12))
                 new_seg(a, eng)
                 k = 1
-                while t < b - 1e-13:
+                while t < b - END_TOL:
                     tnext = a + k * (b - a) / n
                     h_step = tnext - t
                     y_new, aux_new, aux_mid, y_mid = step(t, y, h_step, eng)

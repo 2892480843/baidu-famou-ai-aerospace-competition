@@ -10,11 +10,12 @@ import json
 import math
 from pathlib import Path
 
-from . import design, optimize, params, report
+from . import columns, design, optimize, params, report, robust
 from .atmosphere import H_CUT
 from .impact import MODE_CN, MODES as IMP_MODES
 
 DARK = report.DARK
+ROBUST_CN, SAME_CN = "风鲁棒备选方案", "同时长备选方案"     # 两个备选方案的固定叫法 (全文统一): 前者见 8.5 节, 后者见第 1、6 节
 PHASE_CN = dict(stage1="一级动力段", coast1="级间滑行段", burn1="二级一次点火段", coast2="二级滑行段", burn2="二级二次点火段")
 MET_CN = dict(qmax="动压", alp_tr="跨声速攻角", alp_max="攻角 (其他段)", nx1="一级轴向过载", nx2="二级轴向过载", nymax="法向过载",
               alp_rate="攻角变化率")
@@ -27,11 +28,12 @@ VN = dict(mpl="有效载荷 $m_{pl}$ (kg)", az="发射方位角 $A_0$ (°)", tb1
           y_e1="二级一次关机时的偏航角 (°)", y_r="二次点火时的偏航角 (°)", y_f="入轨时的偏航角 (°)",
           ta="一级节流斜坡的起点 (s)", eb="一级节流斜坡末端的节流比", tq="节流降推的中心时刻 (s)", eq="节流降推的深度")
 # 图号与表号按出现顺序登记, 正文里的引用从这里取 (putfig / puttab 会核对实际顺序)
-FIGS = ("profile", "loads", "mass", "program", "ground", "compare", "loss", "family", "pareto", "sensitivity", "layouts", "j2",
-        "wind_profile", "wind_dispersion", "wind_violation", "impact")
-FIG_FILE = {"mass": "fig_mass_thrust.png", "j2": "fig_j2_recovery.png"}       # 登记名 -> 图片文件名 (缺省 fig_<名>.png)
-TABS = ("key", "g1", "vars", "events", "met", "mass", "program", "orbit", "ev2", "loss", "pareto", "sens", "layouts", "rob", "j2", "rec",
-        "wind_model", "wind_disp", "wind_viol", "impact_modes", "impact_disp", "verify", "env", "selfcheck")
+FIGS = ("profile", "loads", "mass_program", "ground", "compare", "loss", "family", "pareto", "sensitivity", "layouts", "j2",
+        "wind_profile", "wind_dispersion", "wind_violation", "impact", "robust_trade")
+FIG_FILE = {"j2": "fig_j2_recovery.png"}       # 登记名 -> 图片文件名 (缺省 fig_<名>.png)
+TABS = ("key", "symbols", "g1", "replay", "vars", "events", "met", "mass", "program", "orbit", "ev2", "loss", "pareto", "sens", "layouts", "rob",
+        "j2", "rec", "wind_model", "wind_disp", "wind_viol", "closure", "impact_modes", "impact_disp", "margin_target", "margin_cost",
+        "robust_check", "verify", "selfcheck", "columns")
 
 
 def load(path):
@@ -73,12 +75,20 @@ def sci(x, d=6, name="", unit=""):
 TRIM_CN = dict(mpl="载荷", az="方位角", tb1="一次点火时长", tcoast="滑行时长", p_end1="一次关机俯仰角", p_r="二次点火俯仰角", p_f="入轨俯仰角")
 
 
+_SKIP = frozenset()            # 这次运行里没有结果、不排的图表 (可选的几项, 由 build 设定); 其余图表按出现顺序顺延编号
+
+
+def _no(seq, name):
+    """图表在报告里的编号 (按实际排出的顺序); 这次运行里被跳过的 (在 _SKIP 里) 返回 None."""
+    return None if name in _SKIP else [n for n in seq if n not in _SKIP].index(name) + 1
+
+
 def fig_no(name):
-    return FIGS.index(name) + 1
+    return _no(FIGS, name)
 
 
 def tab_no(name):
-    return TABS.index(name) + 1
+    return _no(TABS, name)
 
 
 def putfig(d, C, name, caption, **kw):
@@ -135,6 +145,10 @@ def collect(res_dir, team, pack, design_dir=None):
         raise FileNotFoundError("报告需要的结果文件缺失: " + "; ".join(missing))
     for k, p in want.items():
         C[k] = load(p)
+    # 以下几项可以缺: 自适应积分器对拍可能没法执行 (只提示), 风鲁棒备选方案与制导闭合的存档不在代码包里时也没有. 缺了报告里如实说明
+    for k, p in dict(adaptive=A / "adaptive_replay.json", closure=A / "wind_closure.json", margin=A / "robust_margin.json",
+                     backup_robust=A / "backup_robust.json", mc_robust=A / "robust_wind_mc.json", step_defect=A / "step_defect.json").items():
+        C[k] = load(p) if p.exists() else None
     C["layouts"] = rows_csv(A / "layout_sensitivity.csv")
     C["pareto"] = rows_csv(R / "pareto_payload_vs_time.csv")
     C["cands"] = [dict(load(p), tag=p.stem) for p in sorted((design_dir / "candidates").glob("*.json"))]
@@ -145,9 +159,13 @@ def collect(res_dir, team, pack, design_dir=None):
 
 # ====================================================================== 1 结论摘要
 def cover(d, C):
-    F, L, V, tl = C["F"], C["loss"], C["V"], C["F"]["tl"]
+    """封面与摘要. 评委最先读、可能只读第一页: 半页之内说清五件事 —— 载荷与提升、有效性的证据、飞行时间的口径与备选、约束裕度是算过的设计选择、
+    五个拓展模块各一句结论. 数字都读自结果文件; 可选的几项 (对拍、鲁棒方案、制导闭合) 不在时句子相应缩短."""
+    F, L, V, tl, mc = C["F"], C["loss"], C["V"], C["F"]["tl"], C["mc"]
     base = L["payload"]["baseline"]
     alt = alt_info(C)
+    J, I, rec, CL, M, AD = C["j2"], C["im"], C["rec"], C["closure"], C["margin"], C["adaptive"]
+    B = (M or {}).get("backup")
     d.spacer(0.50)
     d.para("考虑多约束条件的火箭弹道优化与载荷能力评估", size=17, indent=False, align="center", bold=True, lead=1.5, after=0.06, color=DARK)
     d.para("技术报告（赛题一 · 决赛）", size=12.5, indent=False, align="center", after=0.05)
@@ -157,13 +175,38 @@ def cover(d, C):
     d.rule()
     d.spacer(0.12)
     d.para("**摘要**　本报告按赛题说明第四章的官方模型，把飞行程序参数化为节点表，在全部终端、过程与控制约束下求 500 km、55° 圆轨道入轨载荷的最大值。"
-           "选定方案的入轨有效载荷为 **%s kg**，比基准弹道的 %s kg 提高 %s%%；发射方位角 %s°，二级一次点火 %s s、滑行 %s s、二次点火 %s s，入轨时刻 %s s。"
-           "四项终端条件都配平在规则容差的万分之一以内，过程约束全部满足；独立校验器只读四份 CSV 与数据包，%d 项核验全部通过。%s"
-           "正文里的数字都取自 results 目录下的结果文件，表题里注明了出处。" % (
-               f(F["payload_fine"]), f(base), f(100.0 * (F["payload_fine"] / base - 1.0)), f(F["az"], 4), f(F["vector"]["tb1"], 3),
-               f(F["vector"]["tcoast"], 1), f(tl["tf"] - tl["restart"], 2), f(tl["tf"], 1), len(V["checks"]),
-               ("入轨时刻晚于基准弹道是设计上的选择：赛题说明没有限制飞行时间，与基准弹道同时长的可行方案（%s kg）作为备选在第 1、6 节一并给出。" % alt["payload"])
-               if alt["ok"] else "入轨时刻晚于基准弹道，其依据见第 1 节。"), after=0.08)
+           "选定方案的入轨有效载荷为 **%s kg**，比基准弹道的 %s kg 提高 %s%%，入轨时刻 %s s。" % (
+               f(F["payload_fine"]), f(base), f(100.0 * (F["payload_fine"] / base - 1.0)), f(tl["tf"], 1)), after=0.06)
+    d.para("**有效性**　四项终端条件都配平在规则容差的万分之一以内；独立校验器只读四份 CSV 与数据包，%d 项核验全部通过；正式模型回放数据包的基准弹道，"
+           "与参考值逐项对数（2.5 节）；%s报告里的关键数字由脚本从交付文件独立取值后，到报告里逐页对照。" % (
+               len(V["checks"]), ("用 8 阶自适应积分器重放交付弹道，与交付表的最大位置差只有 %s m；" % f(AD["adaptive"]["pos"]["max"], 3)) if AD else ""),
+           after=0.06)
+    d.para("**飞行时间**　入轨时刻晚于基准弹道，是设计上的选择：赛题说明不限制飞行时间（规则依据见第 1 节）。%s" % (
+        ("与基准弹道同时长的可行方案（%s kg）作为%s一并给出。" % (alt["payload"], SAME_CN)) if alt["ok"]
+        else "与基准弹道同时长的方案这次不可用：%s。" % alt["reason"]), after=0.06)
+    mar = [100.0 * (1.0 - F["met"][k] / F["rule"][k]) for k in ("qmax", "alp_tr", "nx1")]
+    rnd = mc["cases"]["random"]["constraints"]
+    pc = lambda v: "%.1f%%" % (100.0 * v)      # noqa: E731
+    d.para("**约束裕度**　到限的三项约束（动压、跨声速攻角、一级轴向过载）裕度为 %s%% 到 %s%%，这是算过的取舍：按申报的风场打靶（扣掉可在发射前修正的平均风之后，下同），动压与跨声速攻角的"
+           "开环越界概率为 %s%% 与 %s%%；%s" % (
+               f(min(mar), 2), f(max(mar), 2), f(100.0 * rnd["qmax"]["p_violation"], 1), f(100.0 * rnd["alp_tr"]["p_violation"], 1),
+               ("要求 95%% 的风样本不越界，需要留 %s%% 与 %s%% 的裕度，载荷少 %s kg（%s%%）；这样求出的设计通过独立校验器，打靶得到的越界概率降到 %s 与 %s"
+                "（动压达到了目标，跨声速攻角仍高于目标），作为%s给出（8.5 节）。" % (
+                    f(100.0 * B["chosen"]["qmax"]["frac"], 1), f(100.0 * B["chosen"]["alp_tr"]["frac"], 1), f(-B["d_payload"], 1),
+                    f(-100.0 * B["d_payload"] / F["payload_fine"], 2), pc(M["backup_mc"]["cases"]["random"]["table"]["qmax"]),
+                    pc(M["backup_mc"]["cases"]["random"]["table"]["alp_tr"]), ROBUST_CN)) if (B and B.get("available") and M.get("backup_mc"))
+               else "把越界概率压到目标值所需的裕度与载荷代价见 8.5 节。"),
+           after=0.06)
+    good = sorted((r for r in C["pareto"] if r["feasible"] == "True"), key=lambda r: float(r["tf"]))
+    rng = [I["nominal"][m]["ground_km"] for m in IMP_MODES]
+    d.para("**拓展模块**　（1）J2 引力场精化：设计不变时轨道倾角偏 %s°，只重新配平载荷少 %s kg。（2）载荷—入轨时间 Pareto 前沿：可行的入轨时刻从 %s s 到 %s s。"
+           "（3）一级回收预留 %s m/s：载荷少 %s kg。（4）风扰动打靶（%d 个样本）：开环入轨高度散布的标准差 %s km，%s。（5）一子级落点：在%s，离发射点 %s~%s km。" % (
+               f(abs(J["final"]["deviation"]["dinc"]), 4), f(abs(J["retrimmed"]["d_payload"]), 1), f(float(good[0]["tf"]), 0), f(float(good[-1]["tf"]), 0),
+               "、".join(f(r["dv"], 0) for r in rec["rows"]), "、".join(f(-r["d_payload"], 1) for r in rec["rows"]), mc["model"]["n"],
+               f(mc["cases"]["random"]["dispersion"]["dh"]["std"] / 1e3, 2),
+               ("终端偏差经制导闭合后，载荷代价的标准差约 %s kg" % f(CL["final"]["first_order"]["cases"]["random"]["loss"]["std"], 1)) if CL else "制导闭合的代价见 8.3 节末尾",
+               "陆地上" if I["nominal"]["tumbling"]["land"] else ("海里" if I["nominal"]["tumbling"]["land"] is False else "海岸线数据范围之外"), f(min(rng)), f(max(rng))),
+           after=0.08)
 
 
 def summary(d, C):
@@ -203,10 +246,10 @@ def summary(d, C):
     alt, tf_b = alt_info(C), eb["入轨(二级燃尽)"][1]
     if alt["ok"]:
         d.para("**飞行时间的口径**　选定方案入轨时刻 %s s，比基准弹道的 %s s 晚 %s s，多出的载荷里有滑行更长的贡献，所以把依据写在这里。%s"
-               "按这个口径，主方案取规则内载荷最大者。如果评审按“与基准弹道同时长”认定，第 6 节 Pareto 表里滑行 %s s、入轨 %s s 的方案载荷 %s kg，"
+               "按这个口径，主方案取规则内载荷最大者。如果评审按“与基准弹道同时长”认定，第 6 节 Pareto 表里滑行 %s s、入轨 %s s 的方案载荷 %s kg（下称“%s”），"
                "比基准高 %s%%；它出自同一求解流程，满足同样的全部约束（%s），四份数据由一键流程一并导出，独立校验器 %d 项%s。"
                "两种读法下都有满足全部约束的解。" % (
-                   f(tl["tf"], 1), f(tf_b, 1), f(tl["tf"] - tf_b, 0), RULE_TIME, alt["tcoast"], alt["tf"], alt["payload"], alt["gain"], alt["met"],
+                   f(tl["tf"], 1), f(tf_b, 1), f(tl["tf"] - tf_b, 0), RULE_TIME, alt["tcoast"], alt["tf"], alt["payload"], SAME_CN, alt["gain"], alt["met"],
                    alt["checks"], "核验全部通过" if not alt["failed"] else "核验中有 %d 项未通过" % alt["failed"]))
     else:
         d.para("**飞行时间的口径**　选定方案入轨时刻 %s s，比基准弹道的 %s s 晚 %s s，多出的载荷里有滑行更长的贡献，所以把依据写在这里。%s"
@@ -217,54 +260,92 @@ def summary(d, C):
 # ====================================================================== 2 模型与实现
 def model(d, C):
     R, G1, v0 = C["rocket"], C["G1"], C["F"]["events"][0]["v"]
+    eq = {}                                                  # 各公式在报告里的编号 (符号表里引用)
     d.h1("2  模型与实现")
     d.h2("2.1  坐标系、状态量与假设")
     d.para("运动方程在地心惯性系中积分：原点在地心，Z 轴沿地球自转轴，X 轴指向发射时刻的本初子午线。提交的四份数据同在此系中，所以方程里没有科氏力与离心惯性力项。"
            "状态量为")
     d.equation(r"$\boldsymbol{x}=[\,\boldsymbol{r},\ \boldsymbol{v},\ m\,]^{\mathrm{T}}$")
+    eq["x"] = d.n_eq
     d.para("其中 $\\boldsymbol{r}$、$\\boldsymbol{v}$ 为位置与速度矢量，$m$ 为瞬时质量。已忽略的效应与赛题说明一致：非球形引力的高阶项（J2 只在拓展模块里计入）、"
            "姿态动力学与滚转、风与大气扰动（风在 8.3 节单独评估）、86 km 以上的稀薄区气动、热流与结构变形。地球取圆球（$R_E$ = %s m，%s），"
            "大气取 US Standard Atmosphere 1976 并按几何高度取值，86 km 以上密度取零、气动关闭。" % ("%.0f" % R.re, sci(R.mu, 9, "\\mu", "m^3/s^2")))
 
     d.h2("2.2  动力学方程、初始条件与事件时序")
     d.equation(r"$\dfrac{\mathrm{d}\boldsymbol{v}}{\mathrm{d}t}=\dfrac{P\,\boldsymbol{b}+\boldsymbol{A}}{m}+\boldsymbol{g},\qquad \dfrac{\mathrm{d}\boldsymbol{r}}{\mathrm{d}t}=\boldsymbol{v},\qquad \dfrac{\mathrm{d}m}{\mathrm{d}t}=-\dot m_e(t)$")
+    eq["dyn"] = d.n_eq
     d.para("式 (2) 对应赛题说明式 (4-2)：$P$ 为推力大小，$\\boldsymbol{b}$ 为推力方向单位矢，$\\boldsymbol{A}$ 为气动力，$\\dot m_e(t)$ 为按飞行阶段给定的推进剂秒流量。"
            "引力为中心引力（式 4-4）：")
     d.equation(r"$\boldsymbol{g}=-\mu\,\boldsymbol{r}/r^{3}$")
+    eq["g"] = d.n_eq
     d.para("发射瞬间的初始条件为（式 4-3）")
     d.equation(r"$\boldsymbol{r}_0=R_E\,[\,\cos B_0\cos L_0,\ \cos B_0\sin L_0,\ \sin B_0\,]^{\mathrm{T}},\qquad \boldsymbol{v}_0=\boldsymbol{\omega}_E\times\boldsymbol{r}_0$")
+    eq["r0"] = d.n_eq
     d.para("发射点为海阳（北纬 %s°、东经 %s°），%s；初始速度是地球自转带来的牵连速度（%s m/s，向东）。"
            "质量事件时序按赛题说明 4.8 节：一级可用推进剂耗尽后自动关机，%s s 后抛离一级（%s t），再 %s s 后二级一次点火；"
            "高度达到 %s km 时抛整流罩（%s t）；二级推进剂在两次点火之间自由分配，耗尽即入轨。本方案一级采用耗尽关机，二级也没有提前关机。" % (
                f(R.lat0, 3), f(R.lon0, 3), sci(R.omega, 6, "\\omega_E", "rad/s"), f(v0, 1), f(R.sep_delay, 0), f(R.s1_jettison / 1e3, 0), f(R.ign_delay, 0),
                f(R.fairing_h / 1e3, 0), f(R.fairing_mass / 1e3, 1)))
+    el, ad = C["F"].get("event_location"), C["adaptive"]
+    loc = "定位精度远高于赛题要求的 0.1 s"
+    if el:
+        loc = "交付弹道的导出步长不超过 %g s，二分 %d 次，时刻的分辨率为 %s" % (
+            el["step_s"], el["bisection_iterations"], sci(el["resolution_s"], 1, unit="s"))
+        if ad is not None:
+            loc += "；与自适应高阶积分器求根得到的抛罩时刻相差 %s（2.5 节）" % sci(abs(ad["adaptive"]["events"]["fair_dt"]), 1, unit="s")
+        loc += "，远高于赛题要求的 0.1 s"
     d.para("一级关机时刻与入轨时刻不由积分给出，而是由闭式质量关系反解：节流剖面对时间的积分等于可用推进剂除以秒流量。其余事件（抛罩）的时刻在积分步内用二分法定位，"
-           "定位精度远高于赛题要求的 0.1 s。")
+           "%s。" % loc)
 
     d.h2("2.3  大气、气动与推力")
     d.para("推力带高度修正与节流（式 4-7、4-8）：")
     d.equation(r"$P=\eta_T\,[\,P_{vac}-(P_{vac}-P_{sl})\,p/p_0\,]$（一级），$P=\eta_T\,P_{vac}$（二级），$\dot m=\eta_T\,\dot m_{full}$，$\eta_T\in[\,%s,\ %s\,]$" % (
         f(R.s1_eta[0], 2), f(R.s1_eta[1], 1)))
+    eq["P"] = d.n_eq
     d.para("其中 $p$ 为环境压强。一级海平面推力 %s kN、真空推力 %s kN、秒流量 %s kg/s；二级真空推力 %s kN、秒流量 %s kg/s。" % (
         f(R.s1_psl / 1e3, 0), f(R.s1_pvac / 1e3, 0), f(R.s1_mdot, 1), f(R.s2_pvac / 1e3, 0), f(R.s2_mdot, 1)))
     d.para("气动力的来流取相对大气速度（式 4-9）：")
     d.equation(r"$\boldsymbol{v}_{rel}=\boldsymbol{v}-\boldsymbol{\omega}_E\times\boldsymbol{r},\qquad q=\dfrac{1}{2}\,\rho\,V_{rel}^{2},\qquad V_{rel}=|\boldsymbol{v}_{rel}|,\qquad \mathrm{Ma}=V_{rel}/a$")
+    eq["vrel"] = d.n_eq
     d.para("气动系数按马赫数与攻角绝对值做二维线性插值，马赫数超界时钳位到 [0.3, 10]，攻角超过 12° 时钳位到 12°。气动力写成矢量（式 4-10）：")
     d.equation(r"$\boldsymbol{A}=q\,S\,(\,-c_x\,\hat{\boldsymbol{v}}_{rel}+c_y\,\hat{\boldsymbol{n}}\,),\qquad S=%s\ \mathrm{m^2}$" % f(R.sref, 2))
+    eq["A"] = d.n_eq
     d.para("总攻角是推力方向与相对大气速度方向的夹角（式 4-12），全程都有定义；过载取视加速度在箭体系上的分量除以 $g_0$，不含引力。")
     d.equation(r"$\alpha=\arccos(\,\boldsymbol{b}\cdot\hat{\boldsymbol{v}}_{rel}\,)$")
+    eq["alpha"] = d.n_eq
 
     d.h2("2.4  程序角与推力方向")
     d.para("程序角在火箭当前位置的当地框架里给出。记 $\\hat{\\boldsymbol{r}}=\\boldsymbol{r}/r$，瞄准方向 $\\boldsymbol{e}_{A0}$ 由发射点位置与发射方位角 $A_0$ 确定，是发射点处的固定惯性矢量。"
            "参考方向及其法向为")
     d.equation(r"$\hat{\boldsymbol{q}}=\mathrm{normalize}\,[\,\boldsymbol{e}_{A0}-(\boldsymbol{e}_{A0}\cdot\hat{\boldsymbol{r}})\,\hat{\boldsymbol{r}}\,],\qquad \hat{\boldsymbol{s}}=\hat{\boldsymbol{r}}\times\hat{\boldsymbol{q}}$")
+    eq["q"] = d.n_eq
     d.para("推力方向为（式 4-11）")
     d.equation(r"$\boldsymbol{b}=\sin\upsilon\;\hat{\boldsymbol{r}}+\cos\upsilon\;[\,\cos\psi\;\hat{\boldsymbol{q}}+\sin\psi\;\hat{\boldsymbol{s}}\,]$")
+    eq["b"] = d.n_eq
     d.para("其中 $\\upsilon$ 为当地程序俯仰角（输出列 PHI），$\\psi$ 为当地程序偏航角（输出列 PSI），两者都按节点表线性插值。弹道倾角与轨道倾角由状态量直接计算：")
     d.equation(r"$\gamma=\arcsin(\,\hat{\boldsymbol{r}}\cdot\hat{\boldsymbol{v}}\,),\qquad \cos i=\dfrac{(\boldsymbol{r}\times\boldsymbol{v})_z}{|\boldsymbol{r}\times\boldsymbol{v}|}$")
+    eq["gamma"] = d.n_eq
+    puttab(d, C, "symbols", "本报告用到的符号、含义、单位与首次出现的位置", ["符号", "含义", "单位", "首次出现"], [
+        ["$\\boldsymbol{r}$, $\\boldsymbol{v}$, $m$", "位置矢量、速度矢量、瞬时质量", "m, m/s, kg", "式 (%d)" % eq["x"]],
+        ["$t$", "时间", "s", "式 (%d)" % eq["dyn"]],
+        ["$P$, $\\dot m_e$", "推力、推进剂秒流量", "N, kg/s", "式 (%d)" % eq["dyn"]],
+        ["$\\boldsymbol{b}$, $\\boldsymbol{A}$, $\\boldsymbol{g}$", "推力方向单位矢、气动力、引力加速度", "—, N, m/s²", "式 (%d)" % eq["dyn"]],
+        ["$\\mu$, $R_E$", "地球引力常数、地球平均半径", "m³/s², m", "式 (%d)、(%d)" % (eq["g"], eq["r0"])],
+        ["$B_0$, $L_0$, $\\omega_E$", "发射点纬度、经度，地球自转角速度", "°, °, rad/s", "式 (%d)" % eq["r0"]],
+        ["$P_{vac}$, $P_{sl}$, $p$, $p_0$, $\\eta_T$", "真空推力、海平面推力、环境压强、海平面压强、节流比", "N, N, Pa, Pa, —", "式 (%d)" % eq["P"]],
+        ["$\\rho$, $a$, $q$, $V_{rel}$, Ma", "大气密度、声速、动压、相对大气速度、马赫数", "kg/m³, m/s, Pa, m/s, —", "式 (%d)" % eq["vrel"]],
+        ["$S$, $c_x$, $c_y$", "参考面积、阻力系数、升力系数", "m², —, —", "式 (%d)" % eq["A"]],
+        ["$\\alpha$", "总攻角（输出列 ALP）", "°", "式 (%d)" % eq["alpha"]],
+        ["$\\boldsymbol{e}_{A0}$, $A_0$", "瞄准方向单位矢、发射方位角", "—, °", "式 (%d)" % eq["q"]],
+        ["$\\hat{\\boldsymbol{q}}$, $\\hat{\\boldsymbol{s}}$", "程序角参考方向及其法向", "—", "式 (%d)" % eq["q"]],
+        ["$\\upsilon$, $\\psi$", "程序俯仰角、程序偏航角（输出列 PHI、PSI）", "°", "式 (%d)" % eq["b"]],
+        ["$\\gamma$, $i$", "弹道倾角、轨道倾角（输出列 THEfg、INC）", "°", "式 (%d)" % eq["gamma"]],
+        ["$n_x$, $n_y$, $n_z$", "轴向过载、法向过载的两个分量（输出列 NX、NY、NZ）", "g", "式 4-16；2.3 节"]],
+        [0.25, 0.42, 0.20, 0.13], "llcl", size=7.5,
+        note="交付表里动压、推力、过载的单位是 kPa、kN、g，方程与上表按 SI 单位写。四份交付表各列的单位与复算公式见附录 B。")
 
     d.h2("2.5  数值积分与对数")
-    d.para("四阶 Runge–Kutta 定步长积分：优化阶段步长 0.5 s（120 km 以上的滑行段 5 s），定稿导出 0.1 s。步长在程序节点、节流节点、事件时刻与输出网格处切分，"
+    d.para("四阶 Runge–Kutta 定步长积分：优化阶段步长 0.5 s（120 km 以上的滑行段 5 s），交付导出 0.1 s。步长在程序节点、节流节点、事件时刻与输出网格处切分，"
            "所以每个积分段内程序是线性的，质量被 RK4 精确积分。动压、攻角、过载的峰值在步中点采样，并在大气层界面处直接取界面上的值，"
            "动压峰与跨声速攻角峰的估计值在 0.05~0.5 s 的步长范围内保持一致（单元测试）。")
     od = C["rob"]["order"]
@@ -296,6 +377,28 @@ def model(d, C):
         [0.34, 0.24, 0.42], "llr")
     d.para("回放条件与数据包 README 一致：基准程序表、载荷 %s kg、方位角 %s°、一级限过载闭环节流 4 g。参考弹道是命题单位用它自己的程序算出来的，"
            "上表的差异来自积分器与事件定位的实现细节。" % (f(params.BASELINE["mpl"], 2), f(params.BASELINE["az"], 2)))
+    ad = C["adaptive"]
+    if ad is None:
+        d.para("**自适应高阶积分器的对拍**　本次运行没能完成（scripts/adaptive_replay.py 没有产生结果），这一条证据缺失，其余各项不受影响。")
+        return
+    a, k1, ck, ev = ad["adaptive"], next((z for z in ad["rk4"] if abs(z["dt"] - 0.1) < 1e-9), ad["rk4"][-1]), ad["adaptive"]["check"], ad["adaptive"]["events"]
+    d.para("独立于两种定步长积分器的第三条证据：用 SciPy 的 8 阶自适应积分器 DOP853（相对容差 %g、绝对容差 %g）在校验器的独立物理实现上按程序表重放交付弹道，"
+           "在程序节点、事件时刻与输出时刻之间分段积分，一级关机、抛罩与入轨用求根定位（scripts/adaptive_replay.py）。把绝对容差再收紧 1000 倍重算一遍，"
+           "逐行位置最多只变 %s m，所以它的结果可以当作精确解。交付弹道与它逐行相比（表 %d），最大位置差 %s m（在入轨点，入轨高度低 %s m），最大速度差 %s；"
+           "一级关机、抛罩、入轨的时刻差分别只有 %s、%s、%s。这就是交付弹道（四阶 Runge–Kutta，步长 0.1 s）数值误差的量级：亚米级，远小于独立校验器重放时用的 10 m 门槛，"
+           "也远小于终端容差。校验器自己的重放（同为 RK4，步长 0.1 s）离精确解只有 %s m，它离交付表的 %s m 是两者截断误差的叠加；重放的步长放大到 0.2 s 与 0.4 s，"
+           "离精确解反而是 %s m 与 %s m，与上一段“亚米级误差不随步长单调下降”是同一个现象。" % (
+               ad["tolerance"]["rtol"], ad["tolerance"]["atol"], f(ck["pos"]["max"], 4), tab_no("replay"),
+               f(a["pos"]["max"], 3), f(abs(a["terminal"]["dh"]), 3), sci(a["vel"]["max"], 1, unit="m/s"),
+               sci(abs(ev["meco_dt"]), 1, unit="s"), sci(abs(ev["fair_dt"]), 1, unit="s"), sci(abs(ev["tf_dt"]), 1, unit="s"),
+               f(k1["vs_adaptive"]["pos"]["max"], 3), f(k1["vs_traj"]["pos"]["max"], 3),
+               f(next(z for z in ad["rk4"] if abs(z["dt"] - 0.2) < 1e-9)["vs_adaptive"]["pos"]["max"], 3),
+               f(next(z for z in ad["rk4"] if abs(z["dt"] - 0.4) < 1e-9)["vs_adaptive"]["pos"]["max"], 3)))
+    puttab(d, C, "replay", "三套积分结果与交付弹道的逐行比较（数据：results/analysis/adaptive_replay.json）", ["重放方式", "步长", "相对交付表的位置差", "相对精确解的位置差", "入轨高度差"],
+           [["独立校验器的 RK4 重放", "%g s" % z["dt"], "%s m" % f(z["vs_traj"]["pos"]["max"], 3), "%s m" % f(z["vs_adaptive"]["pos"]["max"], 3), "—"] for z in ad["rk4"]]
+           + [["DOP853（精确解）", "自适应", "%s m" % f(a["pos"]["max"], 3), "—（容差自检 %s m）" % f(ck["pos"]["max"], 4), "%s m" % f(a["terminal"]["dh"], 3)]],
+           [0.26, 0.12, 0.22, 0.22, 0.18], "lcrrr", size=7.5,
+           note="位置差是全部 %d 行里的最大值。校验器核验交付文件时用的是 0.1 s 那一行。“容差自检”是把绝对容差再收紧 1000 倍重算后与原结果的差。" % ad["source"]["rows"])
 
 
 # ====================================================================== 3 优化问题与求解方法
@@ -318,15 +421,17 @@ def method(d, C):
     d.para("节点的时刻挂在事件上（一级关机、二级点火等），只有一级的自由节点取绝对时刻，所以时序一变，程序角曲线跟着伸缩。一级节流是一段线性斜坡："
            "从 %s s 的 1.0 降到 %s s 的 %s，之后保持到一级关机，用来把燃尽端的轴向过载压到 4 g 以内；二级两次点火都不节流。" % (
                f(F["vector"]["ta"], 2), f(design.TB, 1), f(F["vector"]["eb"], 4)))
-    rows = [[VN.get(n, n), "%s ~ %s" % (f(lo, 2), f(hi, 2)), f(F["vector"][n], 4)] for n, (lo, hi) in zip(design.NAMES, design.bounds())]
-    puttab(d, C, "vars", "设计变量与选定值（数据：results/analysis/final.json 的 vector；取值范围是程序里设定的变量界）", ["设计变量", "取值范围", "选定值"], rows,
-           [0.52, 0.26, 0.22], "llr")
+    cells = [[VN.get(n, n), "%s ~ %s" % (f(lo, 2), f(hi, 2)), f(F["vector"][n], 4)] for n, (lo, hi) in zip(design.NAMES, design.bounds())]
+    half = -(-len(cells) // 2)                                   # 左右两栏排 (右栏接着左栏往下数), 行数减半
+    rows = [cells[i] + (cells[i + half] if i + half < len(cells) else ["", "", ""]) for i in range(half)]
+    puttab(d, C, "vars", "设计变量与选定值（数据：results/analysis/final.json 的 vector；取值范围是程序里设定的变量界）", ["设计变量", "取值范围", "选定值"] * 2,
+           rows, [0.265, 0.14, 0.095] * 2, "llr" * 2, size=7.0)
 
     d.h2("3.3  两层求解")
     d.para("外层优化、内层配平。内层取 4 个设计分量 $\\boldsymbol{w}$ 解")
     d.equation(r"$\boldsymbol{R}(\,\boldsymbol{w};\boldsymbol{z}\,)=[\,h_f-h^{*},\ \ V_f-V_{circ},\ \ \gamma_f,\ \ i_f-i^{*}\,]^{\mathrm{T}}=\boldsymbol{0}$")
     d.para("载荷与方位角必选，另两个从候选池（一次点火时长、滑行时长、一次关机俯仰角、二次点火俯仰角、入轨俯仰角）里按终端残差雅可比的条件数自动选；"
-           "本方案选出 %s，条件数 %s。雅可比用中心差分、在同一批并行评估里算完，迭代带阻尼。4 个方程恰好 4 个未知量，解局部唯一，所以载荷是配平出来的结果，"
+           "本方案选出%s，条件数 %s。雅可比用中心差分、在同一批并行评估里算完，迭代带阻尼。4 个方程恰好 4 个未知量，解局部唯一，所以载荷是配平出来的结果，"
            "外层每个迭代点的终端条件都严格成立。" % ("、".join(TRIM_CN.get(n, n) for n in F["trim_names"]), f(F["trim_cond"], 0)))
     d.para("外层只对其余 n−4 个形状变量 $\\boldsymbol{z}$ 做不等式约束优化（SLSQP），目标与约束对 $\\boldsymbol{z}$ 的梯度由隐函数定理折算：")
     d.equation(r"$\dfrac{\mathrm{d}m_{pl}}{\mathrm{d}\boldsymbol{z}}=\dfrac{\partial m_{pl}}{\partial\boldsymbol{z}}-\dfrac{\partial m_{pl}}{\partial\boldsymbol{w}}\left(\dfrac{\partial\boldsymbol{R}}{\partial\boldsymbol{w}}\right)^{-1}\dfrac{\partial\boldsymbol{R}}{\partial\boldsymbol{z}}$")
@@ -361,7 +466,15 @@ def solution(d, C):
            ["No", "事件", "时刻 (s)", "高度 (km)", "惯性速度 (m/s)", "弹道倾角 (°)", "质量 (t)", "抛离 (t)"],
            [[str(k), e["name"], f(e["t"], 2), f(e["h"] / 1e3, 2), f(e["v"], 1), f(e["gamma"], 3), f(e["m"] / 1e3, 3), f(e["dm"] / 1e3, 1)]
             for k, e in enumerate(F["events"], start=1)], [0.05, 0.23, 0.12, 0.12, 0.14, 0.13, 0.11, 0.10], "clrrrrrr")
-    putfig(d, C, "profile", "选定方案的弹道：高度-速度、高度与速度时间历程、程序俯仰角与弹道倾角（数字为特征点序号）")
+    ev, eb = {e["name"]: e for e in F["events"]}, {e[0]: e for e in C["loss"]["events"]["baseline"]}
+    d.para("时序上，一级在 %s s 耗尽关机（高度 %s km、速度 %s m/s），%s s 后抛离一级，再 %s s 后二级一次点火；高度到 %s km 时（%s s）抛整流罩。"
+           "二级一次点火工作 %s s，%s s 关机时高度 %s km、速度 %s m/s、弹道倾角 %s°，把飞行器送上远地点 500 km 的转移弹道；随后惯性滑行 %s s，"
+           "%s s 二次点火只用 %s s 完成圆化，%s s 入轨。基准弹道的滑行只有 %s s，二次点火要工作 %s s（第 5 节）。" % (
+               f(ev["一级关机"]["t"], 1), f(ev["一级关机"]["h"] / 1e3, 1), f(ev["一级关机"]["v"], 0), f(R.sep_delay, 0), f(R.ign_delay, 0),
+               f(ev["抛整流罩"]["h"] / 1e3, 0), f(ev["抛整流罩"]["t"], 1), f(F["vector"]["tb1"], 1), f(ev["二级一次关机"]["t"], 1),
+               f(ev["二级一次关机"]["h"] / 1e3, 1), f(ev["二级一次关机"]["v"], 0), f(ev["二级一次关机"]["gamma"], 1), f(F["vector"]["tcoast"], 1),
+               f(ev["二级二次点火"]["t"], 1), f(tl["tf"] - tl["restart"], 1), f(tl["tf"], 1),
+               f(eb["二级二次点火"][1] - eb["二级一次关机"][1], 1), f(eb["入轨(二级燃尽)"][1] - eb["二级二次点火"][1], 1)))
 
     d.h2("4.2  过程约束")
     rule, met, tab_ = F["rule"], F["met"], F["met_table"]
@@ -379,6 +492,14 @@ def solution(d, C):
                fmt_met("qmax", met["qmax"]), fmt_met("alp_tr", met["alp_tr"]), f(tab_["qmax"] / 1e3, 4), f(tab_["alp_tr"], 4),
                f(100.0 * (1.0 - met["qmax"] / rule["qmax"]), 2), f(100.0 * (1.0 - met["nx1"] / rule["nx1"]), 2), f(100.0 * (1.0 - met["alp_tr"] / rule["alp_tr"]), 2),
                f(min(100.0 * (1.0 - met[k] / rule[k]) for k in ("alp_max", "nx2", "nymax", "alp_rate")), 2)))
+    # 两张高图 (弹道总览、动载) 排在这里、同占一页: 前面两张表与正文连着排, 免得图与「标题加表」的组合互相卡位、每页空出一大截
+    putfig(d, C, "profile", "选定方案的弹道：高度-速度、高度与速度时间历程、程序俯仰角与弹道倾角（数字为特征点序号）")
+    d.para("图 %d 是这条弹道的全貌：二级一次点火在 %s s 关机时高度 %s km、速度 %s m/s、弹道倾角 %s°，此后沿转移弹道惯性滑行，高度升到 %s km、速度降到 %s m/s，"
+           "最后 %s s 的二次点火把速度补到 %s m/s；入轨点高度 %s km、弹道倾角 %s°。滑行占了全程 %s s 的 %s%%。" % (
+               fig_no("profile"), f(ev["二级一次关机"]["t"], 1), f(ev["二级一次关机"]["h"] / 1e3, 1), f(ev["二级一次关机"]["v"], 0),
+               f(ev["二级一次关机"]["gamma"], 1), f(ev["二级二次点火"]["h"] / 1e3, 1), f(ev["二级二次点火"]["v"], 0), f(tl["tf"] - tl["restart"], 1),
+               f(ev["入轨(二级燃尽)"]["v"], 1), f(ev["入轨(二级燃尽)"]["h"] / 1e3, 2), f(ev["入轨(二级燃尽)"]["gamma"], 2), f(tl["tf"], 0),
+               f(100.0 * F["vector"]["tcoast"] / tl["tf"], 0)))
     putfig(d, C, "loads", "动力段的动压-马赫数、攻角、过载与攻角变化率（数字为特征点序号，虚线为规则限值）")
 
     d.h2("4.3  质量收支与推力")
@@ -393,7 +514,10 @@ def solution(d, C):
         ["入轨质量 = 二级燃尽后质量 %s + 载荷" % f(R.s2_burnout_mass, 0), f(M["final"], 1)],
         ["载荷复算 = 入轨质量 − %s − 剩余推进剂" % f(R.s2_burnout_mass, 0), f(M["payload_recomputed"], 4)]],
         [0.66, 0.34], "lr")
-    putfig(d, C, "mass", "质量、推力与秒流量时间历程")
+    d.para("起飞质量 %s t，其中推进剂 %s t（一级 %s t、二级 %s t）。一级的推进剂全部用完，分离时抛掉 %s t；二级的推进剂分两次点火用完：一次点火 %s t"
+           "（其间抛离整流罩 %s t），二次点火 %s t，燃尽时没有剩余。所以载荷就是入轨质量减去二级燃尽后的质量 %s kg，与按程序表的节流积分算出的质量收支一致（9.2 节）。" % (
+               f(M["liftoff"] / 1e3, 1), f((R.s1_prop + R.s2_prop) / 1e3, 1), f(R.s1_prop / 1e3, 1), f(R.s2_prop / 1e3, 1), f(M["s1_jettison"] / 1e3, 1),
+               f(used["stage2_burn1"] / 1e3, 1), f(R.fairing_mass / 1e3, 1), f(used["stage2_burn2"] / 1e3, 1), f(R.s2_burnout_mass, 0)))
 
     d.h2("4.4  程序表与节点数")
     d.para("飞行程序表（赛题说明表 3-6）共 %d 行，列在表 %d 里。俯仰通道 %d 个折点、偏航通道 %d 个折点（偏航“先平后斜”要 4 个折点），合计 %d 个；"
@@ -401,15 +525,15 @@ def solution(d, C):
                F["nodes"]["rows"], tab_no("program"), F["nodes"]["phi"], F["nodes"]["psi"], F["nodes"]["phi"] + F["nodes"]["psi"]))
     puttab(d, C, "program", "飞行程序表（数据：program_%s.csv）" % C["team"], ["T (s)", "PHI (°)", "PSI (°)", "Thr"],
            [[f(r[0], 6), f(r[1], 6), f(r[2], 6), f(r[3], 6)] for r in F["program"]], [0.25, 0.25, 0.25, 0.25], "rrrr")
-    putfig(d, C, "program", "程序角节点与滑行段的偏航程序（参考方向随航程的旋转）")
 
+    putfig(d, C, "mass_program", "质量、推力与秒流量，程序角节点与滑行段的偏航程序（参考方向随航程的旋转）")
     d.h2("4.5  入轨点轨道根数与星下点")
     o = F["orbit"]
-    puttab(d, C, "orbit", "入轨点轨道根数（数据：orbit_%s.csv）" % C["team"], ["量", "数值"], [
-        ["时刻 $t_f$ (s)", f(o["t"], 6)], ["半长轴 a (km)", f(o["a_km"], 3)], ["偏心率 e", "%.6f" % o["e"]], ["轨道倾角 i (°)", f(o["inc"], 4)],
-        ["升交点赤经 Ω (°)", f(o["raan"], 3)], ["近地点幅角 ω (°)", f(o["argp"], 3)], ["真近点角 θ (°)", f(o["ta"], 3)],
-        ["近地点 / 远地点高度 (km)", "%s / %s" % (f(o["hp_km"], 3), f(o["ha_km"], 3))], ["周期 (s)", f(o["period"], 2)]],
-        [0.42, 0.58], "lr")
+    cells = [["时刻 $t_f$ (s)", f(o["t"], 6)], ["半长轴 a (km)", f(o["a_km"], 3)], ["偏心率 e", "%.6f" % o["e"]], ["轨道倾角 i (°)", f(o["inc"], 4)],
+             ["升交点赤经 Ω (°)", f(o["raan"], 3)], ["近地点幅角 ω (°)", f(o["argp"], 3)], ["真近点角 θ (°)", f(o["ta"], 3)],
+             ["近地点 / 远地点高度 (km)", "%s / %s" % (f(o["hp_km"], 3), f(o["ha_km"], 3))], ["周期 (s)", f(o["period"], 2)]]
+    puttab(d, C, "orbit", "入轨点轨道根数（数据：orbit_%s.csv）" % C["team"], ["量", "数值"] * 2,      # 左右两栏排
+           [cells[i] + (cells[i + 5] if i + 5 < len(cells) else ["", ""]) for i in range(5)], [0.235, 0.16, 0.235, 0.17], "lrlr", size=7.5)
     putfig(d, C, "ground", "星下点轨迹（地球固连系；数字为特征点序号）", width=report.HALF)
 
 
@@ -484,21 +608,21 @@ def pareto(d, C):
                f(float(good[-1]["payload"]), 1), f(float(same["tcoast"]), 1), f(float(same["tf"]), 1), f(tf_b, 1), f(float(same["payload"]), 1),
                f(100.0 * (float(same["payload"]) / base - 1.0), 1), f(float(good[0]["tb1"]), 0), f(shortest, 0)))
     if alt["ok"]:
-        d.para("图 %d 上标出了两个代表点：选定方案（%s kg，入轨 %s s）与和基准弹道同时长的方案（%s kg，入轨 %s s）。后者是飞行时间口径的备选（第 1 节），"
+        d.para("图 %d 上标出了两个代表点：选定方案（%s kg，入轨 %s s）与%s（%s kg，入轨 %s s）。后者是飞行时间口径的备选（第 1 节），"
                "它的四份数据由一键流程一并导出，独立校验器 %d 项%s。" % (
-                   fig_no("pareto"), f(C["F"]["payload_fine"], 1), f(C["F"]["tl"]["tf"], 1), alt["payload"], alt["tf"], alt["checks"],
+                   fig_no("pareto"), f(C["F"]["payload_fine"], 1), f(C["F"]["tl"]["tf"], 1), SAME_CN, alt["payload"], alt["tf"], alt["checks"],
                    "核验全部通过" if not alt["failed"] else "核验中有 %d 项未通过" % alt["failed"]))
     putfig(d, C, "pareto", "载荷随入轨时刻（可行候选）", width=report.HALF)
     pick = [t for t in ("tb1_195.20", "tb1_195.00", "tb1_194.50", "tcoast_1100.00", "tcoast_900.00", "tcoast_700.00", "tcoast_500.00", alt["tag"],
                         "tcoast_250.00", "tcoast_160.00") if t in by]
     note = {C["F"]["tag"]: "主方案"}
     if alt["ok"]:
-        note[alt["tag"]] = "与基准同时长的备选"
+        note[alt["tag"]] = SAME_CN
     puttab(d, C, "pareto", "载荷—入轨时刻的代表点（数据：results/pareto_payload_vs_time.csv）",
            ["候选", "一次点火 (s)", "滑行 (s)", "入轨时刻 (s)", "载荷 (kg)", "比基准", "备注"],
            [[by[t]["tag"], by[t]["tb1"], by[t]["tcoast"], by[t]["tf"], by[t]["payload"], "%s%%" % pm(100.0 * (float(by[t]["payload"]) / base - 1.0), 1),
              note.get(t, "")] for t in pick], [0.22, 0.12, 0.12, 0.14, 0.14, 0.11, 0.15], "lrrrrrl",
-           note="候选名是求解时的标签：tb1_ 开头的点固定一次点火时长，tcoast_ 开头的点固定滑行时长。备注里的备选方案满足全部约束，数据可由代码包重新生成。")
+           note="候选名是求解时的标签：tb1_ 开头的点固定一次点火时长，tcoast_ 开头的点固定滑行时长。备注里的%s满足全部约束，数据可由代码包重新生成。" % SAME_CN)
 
 
 # ====================================================================== 7 敏感性
@@ -518,13 +642,15 @@ def sensitivity(d, C):
     putfig(d, C, "sensitivity", "灵敏度的重新优化结果与一阶估计（空心圆为一阶估计，灰色为不可行或超出规则限值）")
     rows = []
     for r in S["resolved"]:
+        if r["case"].startswith(robust.COST_PREFIX):       # 裕度代价的三个情形列在 8.5 节
+            continue
         fo = first.get(r["case"])
         flag = "" if (r["feasible"] and not r.get("over_rule")) else ("不可行" if not r["feasible"] else "超出规则限值")
         rows.append([r["case"], f(r["payload_fine"], 1), pm(r["payload_fine"] - ref) if r["feasible"] else "—",
                      pm(fo["payload_fine"] - S["payload_start"]) if (fo and fo["trim_res"] < 1e-2) else "—", flag])
     puttab(d, C, "sens", "灵敏度：重新优化与一阶估计的载荷变化（kg；数据：results/analysis/sensitivity.json）",
            ["情形", "载荷 (kg)", "重新优化：变化", "一阶估计：变化", "备注"], rows, [0.40, 0.16, 0.18, 0.16, 0.10], "lrrrl", size=7.5,
-           note="“限值收紧 / 放宽 5%”是在内缩限值的基础上改动，是假想情形；放宽后的解会超出规则限值。")
+           note="“限值收紧 / 放宽 5%”是在内缩限值的基础上改动，是假想情形；放宽后的解会超出规则限值。另有三个“动压与跨声速攻角限值同时收紧”的情形（裕度的载荷代价），列在 8.5 节。")
     corner = res["容差盒下限角点"]
     eb_lo = next(c["eb_lo"] for c in S["case_setup"] if c.get("eb_lo") is not None)
     r_eb = res["节流下限提高到 %s" % eb_lo]
@@ -549,10 +675,12 @@ def sensitivity(d, C):
                max(int(r["n_phi"]) for r in plain), f(max(float(r["payload"]) for r in plain) - min(float(r["payload"]) for r in plain), 1),
                int(main["k_phi"]) + int(main["k_psi"])))
     putfig(d, C, "layouts", "节点数敏感性", width=report.HALF)
+    cells = [[r["layout"], r["k_phi"], r["k_psi"], str(int(r["k_phi"]) + int(r["k_psi"])), r["n_rows"], r["payload"]] for r in rows_l]
+    half = -(-len(cells) // 2)                                  # 左右两栏排 (右栏接着左栏往下数), 行数减半
     puttab(d, C, "layouts", "各节点布局的最大载荷（数据：results/analysis/layout_sensitivity.csv）",
-           ["布局", "俯仰折点", "偏航折点", "折点合计", "程序表行数", "载荷 (kg)"],
-           [[r["layout"], r["k_phi"], r["k_psi"], str(int(r["k_phi"]) + int(r["k_psi"])), r["n_rows"], r["payload"]] for r in rows_l],
-           [0.18, 0.15, 0.15, 0.15, 0.17, 0.20], "lccccr", size=7.5,
+           ["布局", "俯仰折点", "偏航折点", "折点合计", "行数", "载荷 (kg)"] * 2,
+           [cells[i] + (cells[i + half] if i + half < len(cells) else [""] * 6) for i in range(half)],
+           [0.105, 0.072, 0.072, 0.072, 0.055, 0.104] * 2, "lccccr" * 2, size=7.0,
            note="布局名里的数字是俯仰、偏航两通道的节点数，T 表示带节流降推。这些是探索阶段的存档解，重新积分核对后列出，不是一键流程重新优化的。")
 
 
@@ -613,7 +741,7 @@ DEV_SCALE = dict(dh=1e-3, dv=1.0, dgamma=1.0, dinc=1.0)
 def wind_ext(d, C):
     """拓展模块 2: 风扰动鲁棒性 (蒙特卡洛打靶). 全部数字读自 results/analysis/wind_mc.json."""
     M = C["mc"]
-    mod, p0, tol, W = M["model"], M["nominal"]["peaks"], M["tolerance"], M["wind"]
+    mod, tol, W = M["model"], M["tolerance"], M["wind"]
     full, rnd, mo = M["cases"]["full"], M["cases"]["random"], M["mean_only"]
     gate = mod["gate_vair"]
     d.h2("8.3  风扰动鲁棒性")
@@ -634,12 +762,13 @@ def wind_ext(d, C):
     jet = max(tab, key=lambda r: r[1])
     d.para("数据包没有风的数据，这里的风场是申报的工程近似（参数见表 %d，全部写在代码 src/wind.py 的顶部），不是发射场的实测风。把大气看成相对地面流动的空气，"
            "风速只随高度变化，箭体沿弹道依次穿过各层。风剖面由三部分叠加：分层平均风廓线（%s km 处最强，%s m/s），每 %g km 一个随机节点的扰动"
-           "（相邻节点之间的斜率就是随机切变），以及 “1-cos” 形的离散阵风。风只通过相对气流进入气动力，%s km 以上气动关闭，风也就不再起作用。" % (
+           "（相邻节点之间的斜率就是随机切变），以及“1-cos”形的离散阵风。风只通过相对气流进入气动力，%s km 以上气动关闭，风也就不再起作用。" % (
                tab_no("wind_model"), f(jet[0], 0), f(jet[1], 0), mod["knot_step_km"], f(H_CUT / 1e3, 0)))
     i11, i2 = W["stat_h_km"].index(11.0), W["stat_h_km"].index(2.0)
     sp = W["speed"]
     puttab(d, C, "wind_model", "风场与打靶的申报参数（数据：results/analysis/wind_mc.json 的 model）", ["项目", "取值"], [
-        ["平均风的水平速度", " / ".join("%g km: %g m/s" % (h, mean_speed(h)) for h in (0.0, 5.0, 11.0, 20.0, 34.0, 50.0, 80.0))],
+        ["平均风的水平速度", "高度 %s km 处依次是 %s m/s" % (
+            "、".join("%g" % h for h in (0.0, 5.0, 11.0, 20.0, 34.0, 50.0, 80.0)), "、".join("%g" % mean_speed(h) for h in (0.0, 5.0, 11.0, 20.0, 34.0, 50.0, 80.0)))],
         ["平均风的吹向（方位角）", "%g°（地面）到 %g°（高空）" % (tab[0][2], tab[-2][2])],
         ["随机扰动", "节点间距 %g km；水平标准差 = %g × 平均风速 + %g m/s（11 km 处 %s m/s），垂直标准差 %g m/s" % (
             mod["knot_step_km"], mod["sig_frac"], mod["sig_floor"], f(mod["sig_frac"] * mean_speed(11.0) + mod["sig_floor"], 1), mod["sig_w"])],
@@ -682,7 +811,8 @@ def wind_ext(d, C):
     putfig(d, C, "wind_violation", "风扰动下的约束越界：(a) 各约束的越界概率；(b) 各样本的峰值相对限值的偏差（越界为正）")
 
     q, tr = W["key_times"]["qmax"], W["key_times"]["alp_tr"]
-    mq, mt = 100.0 * (1.0 - p0["qmax"] / tol["qmax"]), 100.0 * (1.0 - p0["alp_tr"] / tol["alp_tr"])
+    met_tab = C["F"]["met_table"]                                # 裕度用表 7 的“traj 表列峰值”那一组数 (打靶的无风弹道是 0.5 s 步长, 第四位小数略有出入, 不用它)
+    mq, mt = (100.0 * (1.0 - met_tab[k] / tol[k]) for k in ("qmax", "alp_tr"))
     w_q = 0.5 * (mq / 100.0) * q["v_air"]                             # 把动压裕度用完所需的逆风: 动压正比于相对气流速度的平方
     w_t = (mt / 100.0 * tol["alp_tr"]) * math.pi / 180.0 * tr["v_air"]   # 把跨声速攻角裕度用完所需的侧风
     isp = max((r for r in C["rob"]["rows"] if r["case"].startswith("两级比冲")), key=lambda r: abs(r["dh"]))
@@ -695,7 +825,7 @@ def wind_ext(d, C):
                fv("dh", df["dh"]["mean"]), f(df["dh"]["std"] / 1e3, 2), f(df["dh"]["p99"] / 1e3, 2), fv("dv", df["dv"]["mean"]), fv("dinc", df["dinc"]["mean"]),
                fv("dh", dr_["dh"]["mean"]), f(dr_["dh"]["std"] / 1e3, 2), f(dr_["dh"]["p99"] / 1e3, 2), f(km_per, 1), f(dr_["dh"]["std"] / 1e3 / km_per, 1),
                f(100.0 * full["within_box"], 1), f(100.0 * rnd["within_box"], 1)))
-    d.para("约束越界集中在动压与跨声速攻角上，原因是没有余量：按本节的采样口径，定稿方案这两项的裕度只有 %s%% 与 %s%%（跨声速攻角按积分器步中点采样的"
+    d.para("约束越界集中在动压与跨声速攻角上，原因是没有余量：按 traj 表列口径，选定方案这两项的裕度只有 %s%% 与 %s%%（跨声速攻角按积分器步中点采样的"
            "真峰值算是 %s%%，见表 %d）。最大动压处（%s s、%s km，相对气流速度约 %s m/s）%s m/s 的逆风就把动压裕度用完，跨声速攻角峰处（%s s、%s km）%s m/s 的侧风"
            "就把攻角裕度用完；而这两个高度上随机部分的顺航向、侧向分量的标准差分别是 %s 与 %s m/s。" % (
                f(mq, 2), f(mt, 2), f(100.0 * (1.0 - C["F"]["met"]["alp_tr"] / C["F"]["rule"]["alp_tr"]), 2), tab_no("met"),
@@ -719,6 +849,204 @@ def wind_ext(d, C):
            "把可预测的部分抵消掉（对应上面的“只含随机部分”）；飞行中由制导关闭终端条件，由减载控制抑制风致攻角；设计上给动压与攻角留出的裕度要盖得住风的预报误差。"
            "本模块是开环评估，没有模拟这三道环节，给出的越界概率应看作上限。它的局限还有：风场参数是申报的工程近似；阵风的全波长取 %g~%g km，更短的阵风在 %g s 的步长下"
            "分辨不出来；箭体的姿态响应没有建模。" % (mod["gust_len_km"][0], mod["gust_len_km"][1], mod["dt"]))
+    closure_ext(d, C)
+
+
+# ====================================================================== 8.3 节末尾: 制导闭合的代价
+CASE_SHORT = dict(random="只含随机部分", full="全额风")
+
+
+def closure_ext(d, C):
+    """制导闭合的等效评估: 一阶闭合与精确配平复核. 全部数字读自 results/analysis/wind_closure.json; 没有这个结果时如实说明."""
+    CL = C["closure"]
+    d.para("**制导闭合的代价**　上面的越界概率与散布都是开环评估的结果。实际飞行中制导会关闭终端条件。这里不模拟制导律，只用配平估算闭合的代价："
+           "在选定方案处，把每个风样本的终端偏差 $\\mathrm{dev}$ 用四个配平分量 $\\boldsymbol{w}$（载荷、方位角、滑行时长、一次关机俯仰角）的一阶代价吸收，"
+           "$\\Delta\\boldsymbol{w}=-\\boldsymbol{J}^{-1}\\,\\mathrm{dev}$，雅可比 $\\boldsymbol{J}=\\partial(h_f,\\,V_f,\\,\\gamma_f,\\,i_f)/\\partial\\boldsymbol{w}$ 用中心差分求。这与 7.1 节的一阶口径是同一个思想（最优点处重新优化一阶上等价于只重新配平）；"
+           "载荷在这里是个等效量，对应二级燃尽时多剩或少剩的推进剂。")
+    if CL is None:
+        d.para("本次运行没有这一项的结果（results/analysis/wind_closure.json 不存在），下面的数字缺失。")
+        return
+
+    def loss(key, case):
+        return CL[key]["first_order"]["cases"][case]["loss"]
+
+    def cmp_(key, case):
+        return CL[key]["compare"][case]
+
+    rows = []
+    for key, cn in (("final", "选定方案"), ("safe", "安全起点")):
+        for case in ("random", "full"):
+            ls, cp = loss(key, case), cmp_(key, case)
+            ex = cp["loss_exact"]
+            rows.append(["%s，%s" % (cn, CASE_SHORT[case]), pm(ls["mean"]), f(ls["std"]), f(ls["p95"]), f(ls["p99"]), f(ls["max"])]
+                        + [(pm(ex["mean"]) if j == "mean" else f(ex[j])) if cp["n_ok"] else "—" for j in ("mean", "std", "max")]
+                        + ["%d/%d" % (cp["n_ok"], cp["n"])])
+    puttab(d, C, "closure", "制导闭合后的载荷代价（kg，正值为载荷减少；数据：results/analysis/wind_closure.json）",
+           ["设计点与样本组", "一阶：均值", "标准差", "95% 分位", "99% 分位", "最大", "精确配平：均值", "标准差", "最大", "收敛"],
+           rows, [0.215, 0.085, 0.075, 0.085, 0.085, 0.075, 0.105, 0.08, 0.075, 0.08], "lrrrrrrrrc", size=7.0,
+           note="一阶估计用了该组的全部样本（选定方案 %d 个、安全起点 %d 个）；分位数带符号，读作“这么多比例的样本载荷损失不超过这个数”。"
+                "精确配平在选定方案上每组取终端偏差最大的 %d 个与随机抽取的 %d 个样本，在安全起点上取最大的 %d 个与随机抽取的 %d 个；"
+                "统计只计收敛的，“收敛”一列是收敛的样本数与总数。" % (
+                    CL["final"]["first_order"]["cases"]["random"]["n"], CL["safe"]["first_order"]["cases"]["random"]["n"],
+                    CL["final"]["model"]["n_top"], CL["final"]["model"]["n_random"], CL["safe"]["model"]["n_top"], CL["safe"]["model"]["n_random"]))
+    lr, lf = loss("final", "random"), loss("final", "full")
+    d.para("选定方案处，只含随机部分时闭合后的载荷代价均值 %s kg、标准差 %s kg，95%% 的样本不超过 %s kg，99%% 不超过 %s kg，最大 %s kg；"
+           "全额风下标准差 %s kg、99%% 分位 %s kg。8.3 节里 %s km 的入轨高度散布，折成载荷只是几十公斤。" % (
+               pm(lr["mean"]), f(lr["std"]), f(lr["p95"]), f(lr["p99"]), f(lr["max"]), f(lf["std"]), f(lf["p99"]),
+               f(C["mc"]["cases"]["random"]["dispersion"]["dh"]["std"] / 1e3, 2)))
+    fr, ff, sr, sf = cmp_("final", "random"), cmp_("final", "full"), cmp_("safe", "random"), cmp_("safe", "full")
+    pct = lambda x: f(100.0 * x, 1) if x is not None else "—"       # noqa: E731
+    worst = max(z["rms_over_std"] for z in (fr, ff, sr, sf) if z["rms_over_std"] is not None) if any(z["n_ok"] for z in (fr, ff, sr, sf)) else None
+    d.para("精确配平的复核见表 %d。选定方案处，只含随机部分有 %d/%d 个样本收敛，收敛样本上精确配平与一阶估计的载荷代价相差均方根 %s kg（一阶标准差的 %s%%），最大 %s kg；"
+           "全额风下 %d/%d 个收敛，不收敛的样本残差停在 %s 到 %s（以规则容差的 1%% 为 1）。原因在这个设计本身：它离参考系奇异点不到 1°（5.3 节），"
+           "风把入轨点吹偏之后，只动四个配平分量收不回来，与 7.1 节不在选定方案上做灵敏度是同一件事。作为对照，在安全起点上（二次点火处航程角 %s°）配平能收敛："
+           "只含随机部分 %d/%d、全额风 %d/%d，精确配平与一阶估计相差均方根 %s kg 与 %s kg（一阶标准差的 %s%% 与 %s%%）。"
+           "所以一阶估计的非线性误差不超过一阶标准差的 %s%%，表里的载荷代价以一阶估计为准。" % (
+               tab_no("closure"), fr["n_ok"], fr["n"], f(fr["diff"]["rms"], 2) if fr["n_ok"] else "—", pct(fr["rms_over_std"]),
+               f(fr["diff"]["max_abs"], 2) if fr["n_ok"] else "—", ff["n_ok"], ff["n"],
+               ("%.2f" % ff["trim_res_min_failed"]) if ff["n_failed"] else "—", ("%.2f" % ff["trim_res_max_failed"]) if ff["n_failed"] else "—",
+               f(CL["safe"]["range"]["restart"], 1) if CL["safe"].get("range") else "—", sr["n_ok"], sr["n"], sf["n_ok"], sf["n"],
+               f(sr["diff"]["rms"], 2) if sr["n_ok"] else "—", f(sf["diff"]["rms"], 2) if sf["n_ok"] else "—", pct(sr["rms_over_std"]), pct(sf["rms_over_std"]),
+               pct(worst)))
+
+
+# ====================================================================== 8.5 鲁棒设计权衡
+def robust_ext(d, C):
+    """鲁棒设计权衡: 约束裕度是算过的设计选择. 数字读自 results/analysis/robust_margin.json、backup_robust.json、wind_mc.json、
+    robust_wind_mc.json 与 robust_wind_mc_iter1.json (第一次迭代设计的打靶)."""
+    M, mc, F, B, BR = C["margin"], C["mc"], C["F"], (C["margin"] or {}).get("backup"), C["backup_robust"]
+    d.h2("8.5  鲁棒设计权衡")
+    if M is None:
+        d.para("本次运行没有鲁棒设计权衡的结果（results/analysis/robust_margin.json 不存在）。")
+        return
+    two = bool(B and B.get("iterations") and len(B["iterations"]) >= 2)      # 做了第二次迭代
+    IT1 = "第一次迭代的设计"
+    d.para("8.3 节的结论是：按无风大气优化出来的开环程序对风几乎没有裕度。这一节把它变成有数的设计选择：要多大裕度才能把风致越界概率压到目标值，"
+           "这些裕度要花多少载荷，这样的设计能不能通过独立校验器。取“只含随机部分”那组样本（发射前按当日风做了风修正之后剩下的散布）：逐样本的风致增量 = 样本峰值 − 名义峰值，"
+           "名义峰值不超过“规则限值 − 增量的 95%% 分位数”时，越界概率不超过 5%%。这里先假设增量是加性的，近似不随名义峰值变化；本节末尾用求出的设计的打靶检验这条假设%s。" % (
+               "，不成立时迭代一次" if two else ""))
+    if C["mc_robust"] is not None:
+        putfig(d, C, "robust_trade", "风致越界概率随名义裕度的变化（只含随机部分；星号为选定方案，菱形为风鲁棒备选方案%s；点线为按选定方案算出的所需裕度，虚线为 5%% 的目标）" % (
+            "，空心菱形为第一次迭代的设计" if two else ""))
+    if B and B["available"]:
+        others = B["others"]
+        has = lambda k: (k in others and others[k]["feasible"])             # noqa: E731
+        its = B["iterations"] or [dict(payload_fine=B["payload_fine"], d_payload=B["d_payload"], margins=B["chosen"], tight=B["tight"],
+                                       range=B["range"], met=None)]       # 只有主体、没有迭代记录的旧存档: 当作一次迭代
+
+        def row(label, r, feasible=None):
+            tight, m = r["tight"], r["margins"]
+            return [label,
+                    ("%s%%（%s kPa）" % (f(100.0 * m["qmax"]["frac"], 2), f(m["qmax"]["delta"] / 1e3, 2))) if "q" in tight else "—",
+                    ("%s%%（%s°）" % (f(100.0 * m["alp_tr"]["frac"], 2), f(m["alp_tr"]["delta"], 2))) if "alp_tr" in tight else "—",
+                    f(r["payload_fine"], 1), pm(r["d_payload"], 1),
+                    "可行" if (r.get("feasible", True) if feasible is None else feasible) else "不可行:" + "、".join(r["violations"])]
+
+        rows = []
+        if has("p90"):
+            rows.append(row("%d%% 不越界" % round(100.0 * others["p90"]["level"]), others["p90"]))
+        rows.append(row("%d%% 不越界（按选定方案的风致增量定裕度）" % round(100.0 * B["target"]), dict(its[0], margins=its[0]["margins"])))
+        if two:
+            rows.append(row("%d%% 不越界（迭代之后，%s）" % (round(100.0 * B["target"]), ROBUST_CN), dict(its[-1], margins=its[-1]["margins"])))
+        if has("p99"):
+            rows.append(row("%d%% 不越界" % round(100.0 * others["p99"]["level"]), others["p99"]))
+        if has("q_only"):
+            rows.append(row("95%，只收紧动压", others["q_only"]))
+        if has("alp_tr_only"):
+            rows.append(row("95%，只收紧跨声速攻角", others["alp_tr_only"]))
+        puttab(d, C, "margin_target", "把风致越界概率压到目标值所需的裕度与载荷代价（数据：results/analysis/robust_margin.json、design/robust.json）",
+               ["情形", "动压裕度（增量）", "跨声速攻角裕度（增量）", "载荷 (kg)", "载荷代价 (kg)", "求解结果"], rows,
+               [0.27, 0.16, 0.185, 0.11, 0.13, 0.14], "lrrrrl", size=7.5,
+               note="裕度 = 风致增量的 90% / 95% / 99% 分位数除以规则限值（动压 40 kPa、跨声速攻角 3°），traj 表列与积分器两种峰值口径里取较大的一个。"
+                    "按它收紧内缩限值后从选定方案出发求解（固定二级一次点火时长，限值分级延续收紧）；载荷代价相对选定方案。")
+        rq = others.get("q_only") if has("q_only") else None
+        ra = others.get("alp_tr_only") if has("alp_tr_only") else None
+        i0 = its[0]
+        d.para("动压的裕度是代价的主体：目标 95%% 时只收紧动压载荷少 %s kg，只收紧跨声速攻角少 %s kg，两项同时少 %s kg。跨声速攻角的裕度从名义的 3.3%% 加到 %s%%，"
+               "载荷几乎不变；按 95%% 这个点折算，动压每多留 1 个百分点的裕度，载荷少约 %s kg。%s" % (
+                   f(-rq["d_payload"], 1) if rq else "—", f(-ra["d_payload"], 1) if ra else "—", f(-i0["d_payload"], 1),
+                   f(100.0 * i0["margins"]["alp_tr"]["frac"], 1), f(-(i0["d_payload"]) / (100.0 * i0["margins"]["qmax"]["frac"]), 1),
+                   ("代价随裕度加快：目标从 95%% 提到 %d%%，动压裕度只多 %s 个百分点，载荷再少 %s kg。" % (
+                       round(100.0 * others["p99"]["level"]), f(100.0 * (others["p99"]["margins"]["qmax"]["frac"] - i0["margins"]["qmax"]["frac"]), 2),
+                       f(i0["payload_fine"] - others["p99"]["payload_fine"], 1))) if has("p99") else ""))
+    cost = M["cost"]
+    puttab(d, C, "margin_cost", "在安全起点上把两项限值同时收紧后的载荷（限值相对规则限值；数据：results/analysis/sensitivity.json）",
+           ["情形", "动压限值 (kPa)", "动压裕度", "跨声速攻角限值 (°)", "攻角裕度", "载荷 (kg)", "载荷变化 (kg)"],
+           [["名义（内缩限值）" if r["step"] == 0 else "同时收紧 %d%%" % r["step"], f(r["q_limit"] / 1e3, 2), "%s%%" % f(100.0 * r["q_margin"], 2),
+             f(r["alp_limit"], 3), "%s%%" % f(100.0 * r["alp_margin"], 2), f(r["payload"], 1), pm(r["d_payload"], 1)] for r in cost],
+           [0.19, 0.14, 0.11, 0.21, 0.11, 0.12, 0.12], "lrrrrrr", size=7.5,
+           note="安全起点与 7.1 节相同（载荷 %s kg）；各情形固定一次点火时长、从同一点出发求解，载荷变化是相对名义情形的。"
+                "跨声速攻角的内缩限值本身已是规则限值的 3.3%%，收紧 2%% 时仍取内缩限值。" % f(cost[0]["payload"], 1))
+    d.para("在安全起点上得到的是同一条规律（表 %d）：两项限值同时收紧 2%% 与 4%%，载荷分别少 %s kg 与 %s kg；从名义到收紧 6%% 平均折算，动压裕度每多 1 个百分点，载荷少约 %s kg。" % (
+        tab_no("margin_cost"), f(-cost[1]["d_payload"], 1), f(-cost[2]["d_payload"], 1),
+        f((cost[0]["payload"] - cost[-1]["payload"]) / max(r["step"] for r in cost), 1)))
+    if not (B and B["available"] and BR and BR.get("available") and M.get("backup_mc")):
+        d.para("%s这一次不可用（%s）。" % (ROBUST_CN, (B or {}).get("reason", "没有打靶结果")))
+        return
+    bm, fm, i1, pc = M["backup_mc"]["cases"], M["final_mc"]["cases"], M.get("iter1_mc"), lambda v: "%.1f%%" % (100.0 * v)     # noqa: E731
+    i1c = i1["cases"] if i1 else None                                  # 第一次迭代的设计: 它的打靶摘要 (没有单独导出, 峰值取打靶里的名义值); i1c 是各组, i1["peaks"] 是名义峰值
+    one = its[0]
+    d.para("%s按上表 95%% 的裕度收紧限值后从选定方案出发求解得到。%s" % (
+        ROBUST_CN,
+        ("第一次这样做出来的设计载荷 %s kg（比选定方案少 %s kg），对它打靶（表 %d，第二列）：动压的越界概率降到了 %s，跨声速攻角却只降到 %s，没有达到 5%%。"
+         "原因正是加性假设对跨声速攻角不成立：选定方案的跨声速攻角峰在 %s s、%s km 高度，那里随机风分量的标准差约 %s m/s；名义值压低之后，峰挪到了 %s s、%s km，"
+         "那里随机风分量的标准差约 %s m/s，风致增量的 95%% 分位数由 %s° 涨到 %s°，而且变成单侧的（名义值低了，窗口里的最大值基本上就是风致攻角本身，只增不减）。"
+         "所以按这个设计的打靶重定裕度，每一项取两次迭代里较大的增量，再解一次，得到%s。" % (
+             f(one["payload_fine"], 1), f(-one["d_payload"], 1), tab_no("robust_check"), pc(i1c["random"]["table"]["qmax"]), pc(i1c["random"]["table"]["alp_tr"]),
+             f(mc["wind"]["key_times"]["alp_tr"]["t"], 1), f(mc["wind"]["key_times"]["alp_tr"]["h"] / 1e3, 1), f(mc["wind"]["key_times"]["alp_tr"]["along"]["std"], 1),
+             f(C["mc_robust"]["wind"]["key_times"]["alp_tr"]["t"], 1), f(C["mc_robust"]["wind"]["key_times"]["alp_tr"]["h"] / 1e3, 1),
+             f(C["mc_robust"]["wind"]["key_times"]["alp_tr"]["along"]["std"], 1),
+             f(M["required"]["peaks"]["alp_tr"]["delta"]["0.95"], 2), f(M["iter1_required"]["peaks"]["alp_tr"]["delta"]["0.95"], 2), ROBUST_CN))
+        if two else ""))
+    def both(m, case, key):                                # 两种口径: traj 表列 / 积分器
+        return "%s / %s" % (pc(m[case]["table"][key]), pc(m[case]["integrator"][key]))
+
+    def full(m):                                           # 全额风下动压与跨声速攻角的越界概率 (表列口径)
+        return "%s / %s" % (pc(m["full"]["table"]["qmax"]), pc(m["full"]["table"]["alp_tr"]))
+
+    def trio(a, b, c):                                     # 三列 (只有两列时中间一个不出现)
+        return [a, b, c] if two else [a, c]
+
+    last = its[-1]
+    cols = [("项目", 0.33), ("选定方案（提交）", 0.235), ((IT1, 0.215) if two else (None, 0.0)), (ROBUST_CN, 0.22 if two else 0.435)]
+    rows = [
+        ["载荷 (kg)"] + trio(f(F["payload_fine"], 1), f(one["payload_fine"], 1), f(B["payload_fine"], 1)),
+        ["动压峰值：积分器 / traj 表列 (kPa)"] + trio(
+            " / ".join(f(z, 3) for z in (F["met"]["qmax"] / 1e3, F["met_table"]["qmax"] / 1e3)),
+            " / ".join(f(z, 3) for z in (one["met"]["qmax"] / 1e3, i1["peaks"]["table"]["qmax"] / 1e3)) if (two and i1c) else "—",
+            " / ".join(f(z, 3) for z in (BR["met"]["qmax"] / 1e3, BR["met_table"]["qmax"] / 1e3))),
+        ["跨声速攻角峰值：积分器 / traj 表列 (°)"] + trio(
+            " / ".join(f(z, 3) for z in (F["met"]["alp_tr"], F["met_table"]["alp_tr"])),
+            " / ".join(f(z, 3) for z in (one["met"]["alp_tr"], i1["peaks"]["table"]["alp_tr"])) if (two and i1c) else "—",
+            " / ".join(f(z, 3) for z in (BR["met"]["alp_tr"], BR["met_table"]["alp_tr"]))),
+        ["二次点火处航程角 (°)"] + trio(f(F["range"]["restart"], 2), f(one["range"]["restart"], 2), f(B["range"]["restart"], 2)),
+        ["动压越界概率：只含随机部分，表列 / 积分器"] + trio(both(fm, "random", "qmax"), both(i1c, "random", "qmax") if (two and i1c) else "—", both(bm, "random", "qmax")),
+        ["跨声速攻角越界概率：只含随机部分，表列 / 积分器"] + trio(both(fm, "random", "alp_tr"), both(i1c, "random", "alp_tr") if (two and i1c) else "—", both(bm, "random", "alp_tr")),
+        ["动压 / 跨声速攻角越界概率：全额风（表列）"] + trio(full(fm), full(i1c) if (two and i1c) else "—", full(bm)),
+        ["全部约束都不越界的样本：只含随机部分"] + trio(pc(fm["random"]["table"]["all_ok"]), pc(i1c["random"]["table"]["all_ok"]) if (two and i1c) else "—", pc(bm["random"]["table"]["all_ok"])),
+        ["入轨高度散布的标准差：只含随机部分 (km)"] + trio(f(fm["random"]["dh_std"] / 1e3, 2), f(i1c["random"]["dh_std"] / 1e3, 2) if (two and i1c) else "—", f(bm["random"]["dh_std"] / 1e3, 2)),
+    ]
+    puttab(d, C, "robust_check", "选定方案与风鲁棒备选方案的对比（数据：results/analysis 下的 final.json、backup_robust.json、wind_mc.json、robust_wind_mc*.json）",
+           [c[0] for c in cols if c[0]], rows, [c[1] for c in cols if c[0]], "l" + "r" * (3 if two else 2), size=7.0,
+           note="越界概率按两种峰值口径给出（4.2 节）：traj 表列口径是按交付的 0.5 s 网格表复算看到的数，积分器口径是真峰值；各组都是 %d 个样本。"
+                "最后一列的设计四份数据由一键流程导出（results/backup_robust/，不进提交目录），独立校验器 %d 项%s。" % (
+                    mc["model"]["n"], BR["checks"], "全部通过" if not BR["failed"] else "中有 %d 项未通过" % len(BR["failed"])))
+    off = max(abs(bm["random"][c][k] - 0.05) for c in ("table", "integrator") for k in ("qmax", "alp_tr"))
+    q0, q1, a0, a1 = (M["required"]["peaks"]["qmax"]["delta"]["0.95"], M["backup_required"]["peaks"]["qmax"]["delta"]["0.95"],
+                      M["required"]["peaks"]["alp_tr"]["delta"]["0.95"], M["backup_required"]["peaks"]["alp_tr"]["delta"]["0.95"])
+    d.para("%s的最终结果：载荷 %s kg，比选定方案少 %s kg（%s%%）；二次点火处航程角 %s°。只含随机部分时，动压与跨声速攻角的越界概率为 %s 与 %s"
+           "（traj 表列口径；积分器口径是 %s 与 %s），与 5%% 的目标相差最多 %.1f 个百分点。加性假设的检验：选定方案与%s的风致增量 95%% 分位数分别是 %s 与 %s kPa（动压，相差 %s%%）、"
+           "%s° 与 %s°（跨声速攻角，相差 %s%%）。" % (
+               ROBUST_CN, f(B["payload_fine"], 1), f(-B["d_payload"], 1), f(-100.0 * B["d_payload"] / F["payload_fine"], 2), f(B["range"]["restart"], 2),
+               pc(bm["random"]["table"]["qmax"]), pc(bm["random"]["table"]["alp_tr"]), pc(bm["random"]["integrator"]["qmax"]), pc(bm["random"]["integrator"]["alp_tr"]),
+               100.0 * off, ROBUST_CN, f(q0 / 1e3, 2), f(q1 / 1e3, 2), f(100.0 * (q1 / q0 - 1.0), 1), f(a0, 2), f(a1, 2), f(100.0 * (a1 / a0 - 1.0), 1)))
+    gap = {k: 100.0 * (bm["random"][c][k] - 0.05) for c in ("table", "integrator") for k in ("qmax", "alp_tr")}
+    d.para("结论：选定方案在动压与跨声速攻角上裕度很小，是算过的取舍。用约 %s kg（%s%%）的载荷，可以把这两项的风致越界概率从 %s 和 %s 压到 %s 和 %s："
+           "动压达到了 5%% 的目标，跨声速攻角按迭代一次后的结果仍比目标高 %s 个百分点（两种口径里较大的一个），原因是风致增量随名义值降低而变大，再往下压还要再花载荷，本轮没有继续迭代。"
+           "按 traj 表列口径，全部约束都不越界的样本从 %s 升到 %s。提交的是表 %d 的方案；%s与%s（第 1 节）一样，只作为口径说明，数据可由代码包重新生成。" % (
+               f(-B["d_payload"], 0), f(-100.0 * B["d_payload"] / F["payload_fine"], 2), pc(fm["random"]["table"]["qmax"]), pc(fm["random"]["table"]["alp_tr"]),
+               pc(bm["random"]["table"]["qmax"]), pc(bm["random"]["table"]["alp_tr"]), f(max(gap["alp_tr"], 0.0), 1),
+               pc(fm["random"]["table"]["all_ok"]), pc(bm["random"]["table"]["all_ok"]), tab_no("key"), ROBUST_CN, SAME_CN))
 
 
 # ====================================================================== 8.4 分离体落点 (拓展模块 4)
@@ -831,7 +1159,7 @@ def delivery(d, C):
     puttab(d, C, "verify", "独立校验器的核验分组（数据：results/verify_%s.json）" % C["team"], ["核验内容", "项数", "结果"],
            [[title, str(n), "全部通过" if ok else "有未通过项"] for (title, _), n, ok in zip(GROUPS, n_by, ok_by)], [0.60, 0.14, 0.26], "lcc")
     replay = next(c["detail"] for c in checks if c["check"].startswith("重放: 与 traj"))
-    d.para("独立重放与交付弹道的逐行对比：%s。" % replay)
+    d.para("独立重放与交付弹道的逐行对比：%s。" % replay.replace(", ", "，"))
 
     d.h2("9.3  一键运行与运行环境")
     if rep["kind"] == "full_vs_archive":
@@ -842,10 +1170,11 @@ def delivery(d, C):
             "逐位相同" if not rep["mismatch"] else "有 %d 项不同" % rep["mismatch"], rep["items"])
     d.para("解压代码包后运行 python run_all.py --data <数据包目录> --id <队号>。默认方式读入存档的设计向量，重新生成四份 CSV、全部图表与本报告，并跑一遍独立校验器；"
            + tail)
-    d.para("风扰动打靶与一子级落点散布是分析不是求解：结果存档随代码包提供，默认方式读存档，需要现算时加 --mc；它们不计入“单次完整求解不超过 30 分钟”"
-           "的时长。随机数只用在差分进化交叉验证和这两项分析里，种子都是 42。")
-    puttab(d, C, "env", "运行环境（数据：results/environment.json）", ["项目", "内容"], [[k, str(env[k])] for k in env], [0.30, 0.70], "ll", size=7.5,
-           note="直接用到的第三方库只有 NumPy、SciPy、Matplotlib 与 pandas；中文字体是随代码包附带的思源黑体子集（Noto Sans CJK SC，SIL OFL 1.1 许可）。")
+    d.para("风扰动打靶（选定方案、%s、安全起点各一次）、一子级落点散布、制导闭合的配平复核与积分器步进缺陷的触发频率统计是分析不是求解：结果存档随代码包提供，默认方式读存档，需要现算时加 --mc；"
+           "它们不计入“单次完整求解不超过 30 分钟”的时长。自适应积分器对拍每次现算（本机约半分钟），做不了只提示。随机数只用在差分进化交叉验证和这几项分析里，种子都是 42。" % ROBUST_CN)
+    d.para("出这份报告的环境（数据：results/environment.json）：Python %s，%s，%s；NumPy %s、SciPy %s、Matplotlib %s、pandas %s。直接用到的第三方库只有这四个；"
+           "中文字体是随代码包附带的思源黑体子集（Noto Sans CJK SC，SIL OFL 1.1 许可）。" % (
+               env["Python"], env["操作系统"], env["处理器"], env["NumPy"], env["SciPy"], env["Matplotlib"], env["pandas"]))
     d.para("代码包里的 README 说明了目录结构、各脚本的用途与两种运行方式的差别。")
 
 
@@ -858,13 +1187,30 @@ def closing(d, C):
     d.h1("10  AI 协作说明、局限与结论")
     d.para("**AI 协作说明**　本工作的代码、分析与报告文字由 AI 编程助手（ZCode，模型 GLM-5.4）按用户给定的执行方案逐步生成。用户的介入是：给出执行方案与工作纪律，"
            "在优化阶段结束后确认四项决定（飞行时间不限、终端条件取名义入轨点、峰值取离奇异点适中的方案、主布局取 P8Y2）。用户没有逐个核对报告里的数字。"
-           "数字的正确性依靠五道彼此独立的检查：与数据包参考弹道对数（表 %d）、与仿真模块无关的独立校验器（表 %d）、单元测试、从零优化结果的逐位比较，以及报告关键数字的自动对照（关键数字从交付文件独立取值后，到报告里逐页检索，结果在 results/report_number_audit.md）。" % (
-               tab_no("g1"), tab_no("verify")))
-    d.para("**局限**　(1) 选定方案二次点火处的航程角为 %s°，离参考系奇异点不到 1°，数值上可复现，但模型一有扰动，只做配平就会发散，灵敏度只能在离奇异点较远的点上做。"
+           "数字的正确性依靠五道彼此独立的检查：与数据包参考弹道对数（表 %d）、与仿真模块无关的独立校验器（表 %d）、单元测试、从零优化结果的逐位比较，以及报告关键数字的自动对照（关键数字从交付文件独立取值后，到报告里逐页检索，结果在 results/report_number_audit.md）。%s" % (
+               tab_no("g1"), tab_no("verify"),
+               ("交付弹道另外与建在校验器物理实现上的 8 阶自适应积分器逐行对拍（表 %d）。" % tab_no("replay")) if C["adaptive"] is not None else ""))
+    d.para("打磨提分阶段（报告 8.5 节、8.3 节末尾、2.5 节与附录 B 的内容）同样是 AI 按用户给定的执行方案做的：开工时向用户问过人工抽查与几项待定事宜，没有收到回复，"
+           "全部按执行方案里的默认值处理（风鲁棒备选方案只作备选、不更换主方案）。有几项取舍是 AI 依据实际情况先定的——裕度按两种峰值口径取较大的一个、"
+           "风鲁棒备选方案的裕度迭代一次、一个存量数值缺陷没有修（局限第 5 条）——逐条列在决策记录第 47 条起，待用户过目。")
+    cfr = ((C["closure"] or {}).get("final") or {}).get("compare", {}).get("full")
+    crr = ((C["closure"] or {}).get("final") or {}).get("compare", {}).get("random")
+    sd = C["step_defect"]
+    defect = "" if sd is None else (
+        "(5) 积分器在不记录输出的那条路径（优化器的评估路径）上有一个已知的数值缺陷：判断“是否已积到段末”用的时刻容差（%s）小于 1600 s 量级时刻的浮点分辨率（%s），"
+        "滑行段末尾偶尔会多走一个子步、越过二次点火时刻，那次评估就作废。实测选定方案的滑行时长在 ±%g s 内取 %d 个值，不记录的路径触发 %d 个（%s%%），"
+        "交付与打靶用的带记录路径触发 %d 个；存档的 %d 个设计逐个复核，两条路径%s。优化过程中受影响的评估只是让求解路径多了少量噪声，不进入最终的解。"
+        "修复只要改一行，但会改变主优化的路径、从零模式的逐位一致要重做，本轮没有改。" % (
+            sci(sd["end_tol_s"], 0, unit="s"), sci(sd["ulp_at_1600s"], 1, unit="s"), sd["span_s"], sd["n"], sd["scan"]["plain"]["triggered"],
+            f(100.0 * sd["scan"]["plain"]["fraction"], 1), sd["scan"]["recorded"]["triggered"], sd["archived"]["checked"],
+            "都不触发" if not (sd["archived"]["plain"] or sd["archived"]["recorded"]) else "有触发"))
+    d.para("**局限**　(1) 选定方案二次点火处的航程角为 %s°，离参考系奇异点不到 1°，数值上可复现，但模型一有扰动，只做配平就会发散%s，灵敏度只能在离奇异点较远的点上做。"
            "(2) 长滑行弹道对推进性能偏差敏感，开环飞行时比冲偏差 0.1%% 就会让入轨高度偏离约 %s km，要靠制导闭合。"
-           "(3) 节点数有两种读法，选定布局两种都满足，但布局是在 %d 个候选布局里比较出来的，不是节点数的全局最优。(4) 风扰动打靶是开环评估，风场参数是申报的工程近似（8.3 节）；"
-           "一子级的落点分析没有考虑再入解体与烧蚀（8.4 节）。" % (
-               f(F["range"]["restart"], 1), f(max(abs(r["dh"]) for r in C["rob"]["rows"] if r["case"].startswith("两级比冲")) / 1e3, 1), len(C["layouts"])))
+           "(3) 节点数有两种读法，选定布局两种都满足，但布局是在 %d 个候选布局里比较出来的，不是节点数的全局最优。"
+           "(4) 风扰动打靶是开环评估，风场参数是申报的工程近似；8.5 节%s的裕度是按这个风场的打靶统计定的，没有模拟制导律与减载控制；一子级的落点分析没有考虑再入解体与烧蚀。%s" % (
+               f(F["range"]["restart"], 1), ("（8.3 节末尾：全额风下精确配平 %d 个样本里 %d 个不收敛，只含随机部分时 %d 个里 %d 个不收敛）" % (cfr["n"], cfr["n_failed"], crr["n"], crr["n_failed"]))
+               if (cfr and crr) else "",
+               f(max(abs(r["dh"]) for r in C["rob"]["rows"] if r["case"].startswith("两级比冲")) / 1e3, 1), len(C["layouts"]), ROBUST_CN, defect))
     e1 = next(e for e in F["events"] if e["name"] == "二级一次关机")
     t_fair = next(e["t"] for e in F["events"] if e["name"] == "抛整流罩")
     burn_s2 = F["vector"]["tb1"] + tl["tf"] - tl["restart"]
@@ -886,10 +1232,19 @@ def closing(d, C):
 def build(res_dir, out_pdf, team, pack, design_dir=None, png_dir=None, text_log=None):
     """生成报告, 返回页数. text_log: 给出时把逐页写下的文字 (正文每行、表格的每个单元) 写成这个 JSON 文件, 数字对照用."""
     C = collect(res_dir, team, pack, design_dir)
+    global _SKIP                                             # 没有结果的可选项不排, 图号表号按实际排出的顺延 (正文里的引用同样取顺延后的号)
+    B = (C["margin"] or {}).get("backup")
+    _SKIP = frozenset(
+        ["robust_trade"] * (C["mc_robust"] is None) + ["closure"] * (C["closure"] is None) + ["replay"] * (C["adaptive"] is None)
+        + ["margin_target", "margin_cost", "robust_check"] * (C["margin"] is None)
+        + ["margin_target", "robust_check"] * (C["margin"] is not None and not (B and B.get("available")))
+        + ["robust_check"] * (C["margin"] is not None and B is not None and B.get("available") is True
+                              and not (C["backup_robust"] and C["backup_robust"].get("available") and C["margin"].get("backup_mc"))))
     log = [] if text_log else None
     d = report.Doc(out_pdf, header="赛题一决赛 · 技术报告 · 队号 %s" % team,
                    title="考虑多约束条件的火箭弹道优化与载荷能力评估 · 技术报告", png_dir=png_dir, log=log)
-    for part in (cover, summary, model, method, solution, origin, pareto, sensitivity, sensitivity2, extensions, wind_ext, impact_ext, delivery, closing, appendix):
+    for part in (cover, summary, model, method, solution, origin, pareto, sensitivity, sensitivity2, extensions, wind_ext, impact_ext, robust_ext, delivery,
+                closing, appendix, appendix_columns):
         part(d, C)
     pages = d.save()
     if text_log:
@@ -907,31 +1262,45 @@ def main(argv):
     return 0
 
 
-if __name__ == "__main__":
-    import sys
-    sys.exit(main(sys.argv[1:]))
 
 
 # ====================================================================== 附录: 评分维度自查表、参考文献
 def selfcheck_rows():
     """评分维度自查表: 每一行是一条评分要点 -> 本报告对应的内容 -> 数据出处 (格子里只放十几个字, 表格不折行).
-    报告附录与提交前检查清单共用这一份; 第一个字段为空的行沿用上一个维度. 不写路径的 JSON 都在 results/analysis 下."""
-    t, g = tab_no, fig_no
+    报告附录与提交前检查清单共用这一份; 第一个字段为空的行沿用上一个维度. 不写路径的 JSON 都在 results/analysis 下.
+    依赖的图表这次没有排出来 (可选的结果不在) 的行不列."""
+    def T(name):
+        n = tab_no(name)
+        return "" if n is None else "表 %d" % n
+
+    def G(name):
+        n = fig_no(name)
+        return "" if n is None else "图 %d" % n
+
     V = "verify_<队号>.json"
-    return [
-        ("载荷能力（40 分）", "入轨载荷与相对位置", "摘要、表 %d" % t("key"), "final.json、%s" % V),
-        ("", "飞行时间口径与备选方案", "第 1、6 节；图 %d、表 %d" % (g("pareto"), t("pareto")), "backup_same_duration.json"),
-        ("约束满足（20 分）", "过程约束的峰值与裕度", "表 %d、图 %d" % (t("met"), g("loads")), "final.json、%s" % V),
-        ("", "节点数与独立校验", "4.4 节、9.2 节；表 %d" % t("verify"), "final.json、%s" % V),
-        ("模型正确性（15 分）", "方程、对数与质量收支", "第 2 节；表 %d、表 %d、表 %d" % (t("g1"), t("mass"), t("orbit")), "baseline_replay.json、final.json"),
-        ("", "积分精度与步长收敛性", "2.5 节；表 %d" % t("rob"), "robustness.json"),
-        ("方法创新性（15 分）", "参数化与两层求解", "第 3 节；表 %d" % t("vars"), "reproducibility.json、de_check.json"),
-        ("", "损失分解、Pareto、敏感性", "表 %d、表 %d、表 %d" % (t("loss"), t("pareto"), t("sens")), "loss.json、sensitivity.json"),
-        ("", "拓展模块：J2、回收预留", "8.1、8.2 节；表 %d、表 %d" % (t("j2"), t("rec")), "j2.json、recovery.json"),
-        ("", "拓展模块：风扰动、落点", "8.3、8.4 节；图 %d 到图 %d" % (g("wind_profile"), g("impact")), "wind_mc.json、impact.json"),
-        ("报告与代码质量（10 分）", "结构、图表与数字对照", "全文；附录 A", "report_number_audit.md"),
-        ("", "可复现性与运行环境", "3.4 节、9.3 节；表 %d" % t("env"), "reproducibility.json、run_log.json"),
+    rows = [
+        ("载荷能力（40 分）", "入轨载荷与相对位置", "摘要、" + T("key"), "final.json、%s" % V, ()),
+        ("", "飞行时间口径与备选方案", "第 1、6 节；" + T("pareto"), "backup_same_duration.json", ()),
+        ("约束满足（20 分）", "过程约束的峰值与裕度", T("met") + "、" + G("loads"), "final.json、%s" % V, ()),
+        ("", "裕度是算过的设计选择", "8.5 节；" + T("margin_target") + " 到" + T("robust_check"), "robust_margin.json", ("margin_target", "robust_check")),
+        ("", "节点数与独立校验", "4.4 节、9.2 节；" + T("verify"), "final.json、%s" % V, ()),
+        ("模型正确性（15 分）", "方程、对数与质量收支", "第 2 节；" + T("g1") + "、" + T("mass") + "、" + T("orbit"), "baseline_replay.json、final.json", ()),
+        ("", "符号、单位与复算公式", T("symbols") + "、附录 B", "代码 columns.py", ()),
+        ("", "积分精度与步长收敛性", "2.5 节；" + T("replay") + "、" + T("rob"), "adaptive_replay.json", ("replay",)),
+        ("方法创新性（15 分）", "参数化与两层求解", "第 3 节；" + T("vars"), "reproducibility.json、de_check.json", ()),
+        ("", "损失分解、Pareto、敏感性", T("loss") + "、" + T("pareto") + "、" + T("sens"), "loss.json、sensitivity.json", ()),
+        ("", "拓展模块：J2、回收预留", "8.1、8.2 节；" + T("j2") + "、" + T("rec"), "j2.json、recovery.json", ()),
+        ("", "拓展模块：风扰动、落点", "8.3、8.4 节；" + G("wind_profile") + " 到" + G("impact"), "wind_mc.json、impact.json", ()),
+        ("", "制导闭合的代价", "8.3 节末尾；" + T("closure"), "wind_closure.json", ("closure",)),
+        ("报告与代码质量（10 分）", "结构、图表与数字对照", "全文；附录 A", "report_number_audit.md", ()),
+        ("", "可复现性与运行环境", "3.4 节、9.3 节", "reproducibility.json、environment.json", ()),
     ]
+    out = []
+    for dim, point, where, source, needs in rows:
+        if any(_no(TABS, n) is None for n in needs):
+            continue
+        out.append((dim, point, where.replace("；；", "；").rstrip("；"), source))
+    return out
 
 
 REFERENCES = [
@@ -956,3 +1325,20 @@ def appendix(d, C):
     d.items(["[%d]  %s" % (i, r) for i, r in enumerate(REFERENCES, 1)], size=9.0)
 
 
+def appendix_columns(d, C):
+    """附录 B: 交付表各列的单位与复算公式. 声明只有一份 (src/columns.py 的 COLUMN_DOC), 单元测试核对它与四份 CSV 的表头逐个一致."""
+    d.h1("附录 B  交付表各列的单位与复算公式")
+    d.para("四份交付表的列名、单位与复算公式如下，声明只有一份（代码 src/columns.py），单元测试核对其中的列名与单位同四份 CSV 的表头逐个相同。"
+           "“积分状态量”是由动力学方程积分得到的量；其余各列都能由前 7 列与程序表按给出的公式复算，独立校验器就是这样做的。")
+    rows = []
+    for tab, items in columns.COLUMN_DOC.items():
+        for i, (name, unit, formula) in enumerate(items):
+            rows.append([("%s 表" % tab) if i == 0 else "", name, unit, formula])
+    puttab(d, C, "columns", "交付表各列的单位与复算公式", ["表", "列名", "单位", "复算公式"], rows, [0.085, 0.205, 0.115, 0.595], "llll", size=6.0,
+           note="并写的几列（如 XI、YI、ZI）公式相同，单位依次对应。式 (4-x) 与式 (D-x) 是赛题说明的式号。程序角与节流比由程序表线性插值，"
+                "不在表里的量（大气密度、声速、气动系数）按数据包的模型取值。")
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main(sys.argv[1:]))

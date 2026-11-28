@@ -463,6 +463,19 @@ def solve(ev, x0, fixed=(), dt=0.5, dt_coast=5.0, maxiter=120, backoff=BACKOFF, 
                    violation=v_end, digest=d_end)
 
 
+def solve_level(ev, x, tight, trim_names, fixed=(), maxiter=25, dt=0.5, dt_coast=5.0, target=None, verbose=False, label=""):
+    """在给定的过程约束限值下从 x 出发做一轮外层优化 (内层配平), 不做起点的限值放宽, 也不做回退.
+
+    限值延续 (analysis.resolved 的 ramp) 的中间各级用它: 起点只比这一级的限值略差, 直接在这一级限值上求解, 比先放宽再收紧稳
+    (solve 对不满足限值的起点把全部限值按同一倍数放宽, 放宽后的外层优化会跑向另一族弹道, 后面收不回来).
+    终点不可行时取迭代历史里满足这一级限值的载荷最大的点. 返回 (设计向量, 诊断字典).
+    """
+    rp = ReducedProblem(ev, fixed=fixed, tight=tight, dt=dt, dt_coast=dt_coast, trim_names=trim_names, target=target)
+    x_out, info = solve_reduced(rp, np.asarray(x, float), maxiter=maxiter, verbose=verbose, label=label)
+    feas = _best_feasible(info)
+    return (feas if feas is not None else x_out), info
+
+
 def residuals_of(digests, target=None):
     """一批评估摘要 -> 终端残差矩阵 (P, 4); 不完整的弹道记大数."""
     target = TARGET if target is None else target

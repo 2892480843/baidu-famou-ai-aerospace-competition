@@ -169,9 +169,15 @@ def make_sim(ev):
 def resolved(pack, x, trim_names, cases, fixed=(), maxiter=25, backoff_iter=15, verbose=False):
     """重新优化灵敏度: 每个情形在改动后的火箭参数 / 过程约束限值 / 节流下限 / 终端目标下, 从同一个起点出发再优化一遍.
 
-    cases: [dict(name, rocket=..., tight={限值键: 新值}, eb_lo=节流下限, target=..., scale={分量: 缩放因子})].
+    cases: [dict(name, rocket=..., tight={限值键: 新值}, eb_lo=节流下限, target=..., scale={分量: 缩放因子}, ramp=限值延续的级数)].
     scale 用来在起点上按比例挪动某个被固定的分量 (例如推力变大方差不变时, 二级一次点火时长要按同一比例缩短).
     各情形用同一流程、同一起点, 所以载荷差里不含 "重新优化没走到头" 的成分; 名义情形 (不做任何改动) 给出参照载荷.
+
+    ramp (限值延续, 缺省不用): 起点不满足收紧后的限值时, optimize.solve 会把全部限值按同一倍数放宽到刚好让起点可行、再分级收到目标限值;
+    放宽后的第一级高于规则限值, 外层优化会先跑向载荷更高、离目标可行域更远的另一族弹道, 后面收不回来 (实测: 动压与跨声速攻角的
+    限值同时收紧 6% 的情形没有求到可行解). 给了 ramp (>= 1) 时改为: 把改动了的各项限值从内缩限值按几何级数分 ramp 级收到目标值,
+    每一级直接在该级限值上求解 (optimize.solve_level, 不放宽; 迭代上限取一半), 从上一级的解出发, 末级就是目标限值 ——
+    所以随后的 optimize.solve 起点可行, 不再触发放宽, 只做回退与终态配平.
     """
     x = np.asarray(x, float)
     layout = design.LAYOUT["name"]
@@ -180,6 +186,7 @@ def resolved(pack, x, trim_names, cases, fixed=(), maxiter=25, backoff_iter=15, 
     for c in cases:
         t0 = time.perf_counter()
         ev = evaluate.Evaluator(pack, layout=layout, override=c.get("rocket"))
+        ramp = int(c.get("ramp") or 0)
         try:
             evaluate.TIGHT.update(c.get("tight") or {})
             if c.get("eb_lo") is not None:
@@ -190,6 +197,12 @@ def resolved(pack, x, trim_names, cases, fixed=(), maxiter=25, backoff_iter=15, 
                 x0[design.INDEX[k]] *= f
             if c.get("rocket") or c.get("target") or (c.get("scale") or {}):    # 先只重新配平, 让起点贴近改动后的可行域
                 x0, _ = retrim(make_sim(ev), x0, trim_names, c.get("target"))
+            for j in (range(1, ramp + 1) if ramp > 0 else ()):                  # 限值延续: 各级直接在该级限值上求解 (optimize.solve_level), 末级即目标限值
+                evaluate.TIGHT.update({k: tight0[k] * (v / tight0[k]) ** (j / float(ramp)) for k, v in (c.get("tight") or {}).items()})
+                x0, _ = optimize.solve_level(ev, x0, dict(evaluate.TIGHT), trim_names, fixed=fixed, maxiter=max(1, maxiter // 2),
+                                             target=c.get("target"))
+            evaluate.TIGHT.update(tight0)
+            evaluate.TIGHT.update(c.get("tight") or {})                        # 最后一级: 目标限值
             xs, info = optimize.solve(ev, x0, fixed=fixed, maxiter=maxiter, backoff_iter=backoff_iter, trim_names=trim_names,
                                       target=c.get("target"), backoff_if_settled=True)
             xs, d = optimize.polish(ev, xs, trim_names, dt=0.1, target=c.get("target"))
