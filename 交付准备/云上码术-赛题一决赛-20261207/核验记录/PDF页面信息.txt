@@ -1,0 +1,18 @@
+Title:           考虑多约束条件的火箭弹道优化与载荷能力评估
+Creator:         Matplotlib
+Producer:        Matplotlib pdf backend v3.11.2
+CreationDate:    Mon Dec  7 23:31:09 2026 CST
+Custom Metadata: no
+Metadata Stream: no
+Tagged:          no
+UserProperties:  no
+Suspects:        no
+Form:            none
+JavaScript:      no
+Pages:           14
+Encrypted:       no
+Page size:       595.296 x 841.896 pts (A4)
+Page rot:        0
+File size:       1148061 bytes
+Optimized:       no
+PDF version:     1.4

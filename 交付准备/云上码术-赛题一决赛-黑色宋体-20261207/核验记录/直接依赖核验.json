@@ -1,0 +1,14 @@
+{
+  "direct_third_party_imports": [
+    "matplotlib",
+    "numpy",
+    "pandas",
+    "scipy"
+  ],
+  "fonts": [
+    "ReportSongSC-Regular-Subset.ttf",
+    "ReportSongSC-Bold-Subset.ttf"
+  ],
+  "font_source": "https://github.com/adobe-fonts/source-han-serif",
+  "text_color": "#000000"
+}

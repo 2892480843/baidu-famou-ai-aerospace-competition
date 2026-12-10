@@ -1,0 +1,15 @@
+{
+  "fonts": [
+    "ReportCJKSC-Regular-Subset.otf",
+    "ReportCJKSC-Bold-Subset.otf"
+  ],
+  "covered": 1091,
+  "hooked": true,
+  "ran": true,
+  "strings": 1148,
+  "non_ascii_chars": 539,
+  "missing": [],
+  "missing_chars": "",
+  "math_with_non_ascii": [],
+  "ok": true
+}

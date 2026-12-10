@@ -1,0 +1,11 @@
+name                                 type              encoding         emb sub uni object ID
+------------------------------------ ----------------- ---------------- --- --- --- ---------
+FZBLXP+ReportCJKSC-Bold              CID TrueType      Identity-H       yes yes yes     75  0
+GYVGSB+ReportCJKSC-Bold              CID TrueType      Identity-H       yes yes yes     82  0
+DAXCJZ+ReportCJKSC-Regular           CID TrueType      Identity-H       yes yes yes     89  0
+EYNBQO+ReportCJKSC-Regular           CID TrueType      Identity-H       yes yes yes     96  0
+GAEXBU+STIXGeneral-Regular           CID TrueType      Identity-H       yes yes yes    103  0
+HHVCGA+STIXGeneral-Bold              CID TrueType      Identity-H       yes yes yes    110  0
+ZROIEX+STIXGeneral-BoldItalic        CID TrueType      Identity-H       yes yes yes    117  0
+KPPFVK+STIXGeneral-Italic            CID TrueType      Identity-H       yes yes yes    124  0
+EYOIUN+STIXSizeOneSym-Regular        CID TrueType      Identity-H       yes yes yes    131  0

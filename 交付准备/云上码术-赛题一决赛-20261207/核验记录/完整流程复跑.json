@@ -1,0 +1,27 @@
+{
+  "mode": "full",
+  "team": "云上码术",
+  "python": "3.12.13",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "timing": {
+    "phase_one_seconds": 178.6174344999963,
+    "phase_two_seconds": 108.25507091700274,
+    "optimization_seconds": 286.87250587499875
+  },
+  "payload_kg": 10425.54,
+  "reference_match": {
+    "traj": true,
+    "orbit": true,
+    "events": true,
+    "program": true
+  },
+  "checks": 32,
+  "fingerprints": {
+    "traj": "35d6e808d49af1a9baebdc4f2936a3988a98a0b3559ee2bf3f2c9a7124ac1d49",
+    "orbit": "72951b1067232fb86d4fcfbcb57810984e2e7869da297f9e50fc5aa7680143c8",
+    "events": "871db617a57998774c9fd4d99101988bf334216d997c52dbac8873b32e528956",
+    "program": "69c5a293c10178a47f27cdfe4f3c3cf06156448ab0ea58b3222e7a3a63ce37c6"
+  },
+  "runtime_seconds": 323.9491082500026,
+  "page_count": 14
+}

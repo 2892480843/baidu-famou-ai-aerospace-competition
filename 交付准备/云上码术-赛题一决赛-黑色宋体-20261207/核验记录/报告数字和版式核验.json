@@ -1,0 +1,208 @@
+{
+  "pages": 14,
+  "a4": true,
+  "number_checks": [
+    {
+      "item": "入轨载荷",
+      "value": "10,425.54",
+      "unit": "kg",
+      "source": "traj 末行质量减 7000 kg",
+      "pages": [
+        1,
+        2,
+        7,
+        11,
+        13,
+        14
+      ]
+    },
+    {
+      "item": "轨道倾角",
+      "value": "54.9523",
+      "unit": "deg",
+      "source": "orbit 入轨根数",
+      "pages": [
+        2,
+        14
+      ]
+    },
+    {
+      "item": "二级滑行时长",
+      "value": "1233.418629",
+      "unit": "s",
+      "source": "events 再点火减一次关机",
+      "pages": [
+        6
+      ]
+    },
+    {
+      "item": "动压峰值",
+      "value": "39.981500",
+      "unit": "kPa",
+      "source": "traj 动压列最大值",
+      "pages": [
+        8
+      ]
+    },
+    {
+      "item": "一级轴向过载峰值",
+      "value": "3.999000",
+      "unit": "g",
+      "source": "traj 一级动力段轴向过载列最大值",
+      "pages": [
+        8
+      ]
+    },
+    {
+      "item": "终端时刻",
+      "value": "1602.800817",
+      "unit": "s",
+      "source": "events 入轨行",
+      "pages": [
+        1,
+        6,
+        7,
+        14
+      ]
+    },
+    {
+      "item": "终端质量",
+      "value": "17,425.54",
+      "unit": "kg",
+      "source": "traj 末行",
+      "pages": [
+        7,
+        14
+      ]
+    },
+    {
+      "item": "终端惯性速度",
+      "value": "7562.8698",
+      "unit": "m/s",
+      "source": "traj 末行",
+      "pages": [
+        2
+      ]
+    },
+    {
+      "item": "近地点高度",
+      "value": "290.232",
+      "unit": "km",
+      "source": "orbit 近地点列",
+      "pages": [
+        2
+      ]
+    },
+    {
+      "item": "远地点高度",
+      "value": "494.401",
+      "unit": "km",
+      "source": "orbit 远地点列",
+      "pages": [
+        2
+      ]
+    },
+    {
+      "item": "轨道偏心率",
+      "value": "0.015078",
+      "unit": "",
+      "source": "orbit 偏心率列",
+      "pages": [
+        2
+      ]
+    }
+  ],
+  "figures": [
+    "fig01_飞行剖面.png",
+    "fig02_过程约束.png",
+    "fig03_质量推力与程序角.png",
+    "fig04_二次点火终端.png",
+    "fig05_基准对照.png",
+    "fig06_速度损失分解.png",
+    "fig07_载荷与入轨时间.png",
+    "fig08_终端灵敏度.png"
+  ],
+  "caption_checks": [
+    {
+      "page": 1,
+      "title": "表 1 研究口径与主要结果",
+      "gap_points": 7.35
+    },
+    {
+      "page": 2,
+      "title": "表 2 终端量、目标与容差",
+      "gap_points": 7.26
+    },
+    {
+      "page": 2,
+      "title": "表 3 轨道形状与两种精度口径",
+      "gap_points": 7.38
+    },
+    {
+      "page": 4,
+      "title": "表 4 基准终端对数",
+      "gap_points": 7.28
+    },
+    {
+      "page": 4,
+      "title": "表 5 独立积分与轨迹交叉对照",
+      "gap_points": 7.24
+    },
+    {
+      "page": 5,
+      "title": "表 6 两阶段流程与独立出口",
+      "gap_points": 7.23
+    },
+    {
+      "page": 6,
+      "title": "表 7 程序表完整节点",
+      "gap_points": 6.91
+    },
+    {
+      "page": 7,
+      "title": "表 8 八项飞行特征点",
+      "gap_points": 7.08
+    },
+    {
+      "page": 8,
+      "title": "表 9 过程约束峰值及加密复核",
+      "gap_points": 7.12
+    },
+    {
+      "page": 10,
+      "title": "表 10 惯性速度账本",
+      "gap_points": 24.03
+    },
+    {
+      "page": 11,
+      "title": "表 11 同口径可行候选",
+      "gap_points": 7.17
+    },
+    {
+      "page": 12,
+      "title": "表 12 局部扰动对四项终端量的影响",
+      "gap_points": 7.1
+    },
+    {
+      "page": 12,
+      "title": "表 13 J2 扰动相对主方案的偏差",
+      "gap_points": 7.12
+    },
+    {
+      "page": 13,
+      "title": "表 14 风扰动下终端与过程联合满足的次数",
+      "gap_points": 7.32
+    },
+    {
+      "page": 14,
+      "title": "表 15 一键运行与独立验收",
+      "gap_points": 7.26
+    }
+  ],
+  "program_rows": 12,
+  "font_warnings": 0,
+  "embedded_fonts": 9,
+  "text_colors": [
+    "#000000"
+  ]
+}

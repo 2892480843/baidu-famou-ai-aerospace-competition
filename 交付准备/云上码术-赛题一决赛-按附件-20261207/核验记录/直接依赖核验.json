@@ -1,0 +1,13 @@
+{
+  "direct_third_party_imports": [
+    "matplotlib",
+    "numpy",
+    "pandas",
+    "scipy"
+  ],
+  "matplotlib_transitive_dependency": "fonttools>=4.28.2",
+  "bundled_fonts": [
+    "ReportCJKSC-Bold-Subset.ttf",
+    "ReportCJKSC-Regular-Subset.ttf"
+  ]
+}

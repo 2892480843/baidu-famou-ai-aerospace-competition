@@ -1,0 +1,16 @@
+submission/code_XXXX.zip: OK
+submission/events_XXXX.csv: OK
+submission/figs_XXXX.zip: OK
+submission/orbit_XXXX.csv: OK
+submission/program_XXXX.csv: OK
+submission/report_XXXX.pdf: OK
+submission/traj_XXXX.csv: OK
+submission/提交前检查清单.md: OK
+../千亿航天/数据包/README.md: OK
+../千亿航天/数据包/aero_table.csv: OK
+../千亿航天/数据包/baseline_pitch_program.csv: OK
+../千亿航天/数据包/constraints.txt: OK
+../千亿航天/数据包/ref_events.csv: OK
+../千亿航天/数据包/ref_orbit.csv: OK
+../千亿航天/数据包/ref_trajectory.csv: OK
+../千亿航天/数据包/rocket_params.txt: OK
