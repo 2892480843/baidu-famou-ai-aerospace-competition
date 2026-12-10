@@ -10,7 +10,9 @@
 """
 import logging
 import re
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import matplotlib
 
@@ -19,6 +21,8 @@ import matplotlib.image as mpimg  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
 from matplotlib.font_manager import FontProperties, fontManager  # noqa: E402
+
+from .glyphs import FONT_DIR, FONTS  # noqa: E402
 
 A4 = (8.268, 11.693)                       # inch
 ML, MR, MT, MB = 0.82, 0.72, 0.80, 0.72    # 页边距 (inch)
@@ -70,6 +74,39 @@ def setup_fonts(font_dir=None):
         "mathtext.fontset": "stix", "pdf.fonttype": 42, "ps.fonttype": 42, "savefig.dpi": 110,
     })
     return family[0]
+
+
+def _pdf_font_files(directory):
+    """Matplotlib 的 PDF 后端按 TrueType 嵌入字体。将随包字体的 CFF 轮廓转换为 TrueType，保留字宽和字符映射。"""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.cu2quPen import Cu2QuPen
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib import TTFont
+
+    files = {}
+    for name in FONTS:
+        source = FONT_DIR / name
+        if not source.is_file():
+            continue
+        target = Path(directory) / source.with_suffix(".ttf").name
+        with TTFont(source, recalcTimestamp=False) as font:
+            outlines = font.getGlyphSet()
+            glyphs = {}
+            for glyph_name in font.getGlyphOrder():
+                pen = TTGlyphPen(None)
+                outlines[glyph_name].draw(Cu2QuPen(pen, max_err=1.0, reverse_direction=True))
+                glyphs[glyph_name] = pen.glyph()
+            builder = FontBuilder(font=font)
+            builder.isTTF = True
+            builder.setupGlyf(glyphs)
+            builder.setupMaxp()
+            del font["CFF "]
+            if "VORG" in font:
+                del font["VORG"]
+            font.sfntVersion = "\x00\x01\x00\x00"
+            font.save(target)
+        files[source.resolve()] = target
+    return files
 
 
 class Token:
@@ -172,9 +209,19 @@ class Doc:
             self.new_page()
         self._finish_page()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with PdfPages(str(self.path), metadata=dict(Title=self.title, Creator="Matplotlib")) as pdf:
-            for f in self.pages:
-                pdf.savefig(f, bbox_inches=f.bbox_inches)
+        with TemporaryDirectory() as directory, ExitStack() as restore:
+            fonts = _pdf_font_files(directory)
+            if fonts:
+                # PDF 的正文和公式内文字都通过字体管理器找字体，在输出期间统一使用 TrueType 版本。
+                registered = fontManager.ttflist
+                fontManager.ttflist = [entry for entry in registered if Path(entry.fname).resolve() not in fonts]
+                restore.callback(fontManager._findfont_cached.cache_clear)
+                restore.callback(setattr, fontManager, "ttflist", registered)
+                for target in fonts.values():
+                    fontManager.addfont(str(target))
+            with PdfPages(str(self.path), metadata=dict(Title=self.title, Creator="Matplotlib")) as pdf:
+                for f in self.pages:
+                    pdf.savefig(f, bbox_inches=f.bbox_inches)
         n = len(self.pages)
         plt.close("all")
         return n
@@ -197,10 +244,11 @@ class Doc:
             tok.w = self.renderer.get_text_width_height_descent(tok.text, self._prop(size, tok.bold), tok.math)[0] / self.fig.dpi
         return tok.w
 
-    def _layout(self, text, size, width, first_width=None):
+    def _layout(self, text, size, width, first_width=None, *, bold=False):
         """折行 -> [(行内各片段, 行宽)], 并给片段填上实测宽度. first_width: 首行可用宽 (比其余行少一个缩进)."""
         tokens = tokenize(text)
         for t in tokens:
+            t.bold = t.bold or bold
             self._width(t, size)
         lines, cur, w = [], [], 0.0
         limit = width if first_width is None else first_width
@@ -368,7 +416,7 @@ class Doc:
         n = len(rows) + 1
         h = n * (size * 2.0 / 72.0) + 0.02
         note_lines = self._layout("注：" + note, 7.5, W_TEXT) if note else []
-        cap_lines = self._layout("表 %d  %s" % (self.n_tab + 1, caption), 9.0, W_TEXT)     # 表题同图题: 按实测宽度折行, 过长也不会伸出页面
+        cap_lines = self._layout("表 %d  %s" % (self.n_tab + 1, caption), 9.0, W_TEXT, bold=True)
         widths = self._fit_widths(header, rows, widths, size)       # 单元不折行: 放不下文字的列从有余量的列里匀宽度
         need = len(cap_lines) * CAP_LEAD + h + 0.03 + len(note_lines) * 7.5 * 1.5 / 72.0 + (0.08 if note else 0.10)
         self.n_tab += 1
@@ -387,8 +435,6 @@ class Doc:
         if self.log is not None:                            # 表格的单元不是经 _text 画的: 在这里逐格记下
             self.log.extend((len(self.pages) + 1, str(c)) for row in [header] + rows for c in row)
         for toks, w in cap_lines:                          # 表题 (粗体), 逐行画
-            for t in toks:
-                t.bold = True
             self._draw_line(toks, ML, self.y, 9.0)
             self.y += CAP_LEAD
         self.y += 0.03
